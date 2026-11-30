@@ -269,12 +269,15 @@
     { key: 'website', label: 'Current website', hint: 'https://…' },
     { key: 'version', label: 'Version', hint: 'For example Odoo 18.0' },
     { key: 'task_link', label: 'Task link', hint: 'https://…' },
+    { key: 'drive_folder', label: 'Google Drive folder', hint: 'https://drive.google.com/…' },
     { key: 'deadline', label: 'Deadline', type: 'date' },
     { key: 'ba', label: 'BA', hint: 'Business analyst' },
     { key: 'salesperson', label: 'Salesperson' },
+    { key: 'seo_consultant', label: 'SEO Consultant', hint: 'Name and email' },
     { key: 'languages', label: 'Languages involved', hint: 'For example ES, EN, FR' },
     { key: 'goal', label: 'Goal', long: true },
     { key: 'references', label: 'References', long: true, hint: 'Websites and examples to take as a reference' },
+    { key: 'competitors', label: 'Competitors', long: true, hint: 'One per line: a name or a website' },
     { key: 'apps', label: 'Apps', long: true },
     { key: 'sitemap', label: 'Sitemap', long: true },
     { key: 'notes', label: 'Notes', long: true }
@@ -498,6 +501,9 @@
     website: ['current website', 'website', 'current site', 'web', 'site', 'web actual', 'sitio web', 'url'],
     version: ['version', 'odoo version', 'odoo'],
     task_link: ['task link', 'task', 'odoo task', 'task url', 'link', 'tarea'],
+    drive_folder: ['google drive folder', 'google drive', 'drive folder', 'drive', 'gdrive', 'carpeta de drive', 'carpeta drive', 'carpeta de google drive', 'carpeta google drive', 'drive link'],
+    seo_consultant: ['seo consultant', 'seo', 'seo consultor', 'consultor seo', 'consultora seo', 'seo specialist', 'seo contact', 'consultant seo'],
+    competitors: ['competitors', 'competitor', 'competition', 'competidores', 'competidor', 'competencia', 'concurrents', 'concurrence', 'concorrenti'],
     deadline: ['deadline', 'due date', 'due', 'fecha limite', 'fecha de entrega', 'entrega', 'fecha'],
     ba: ['ba', 'business analyst', 'analyst', 'analista'],
     salesperson: ['salesperson', 'sales person', 'salesman', 'saleswoman', 'sales', 'account manager', 'comercial', 'vendedor', 'vendedora'],
@@ -656,12 +662,13 @@
         else if (t && !PLACEHOLDER.test(t) && !NO_DATE.test(t)) p.extra.push(`Deadline: ${t}`);
       } else if (sec.key) {
         const def = PROJECT_FIELDS.find(f => f.key === sec.key) || {};
-        const url = sec.key === 'website' || sec.key === 'task_link' || sec.key === 'db';
+        const url = sec.key === 'website' || sec.key === 'task_link' || sec.key === 'db' || sec.key === 'drive_folder';
         let v;
         if (def.long) {
           // Keep lists and their indentation; drop bold markers and links' duplicate text.
-          v = body.map(l => stripInline(mdLinks(l, sec.key === 'references'))).join('\n');
-          if (sec.key === 'spoc' || sec.key === 'references') v = v.split('\n').map(l => { const it = listItem(l); return it ? it.text : l; }).join('\n');
+          const keepUrls = sec.key === 'references' || sec.key === 'competitors';
+          v = body.map(l => stripInline(mdLinks(l, keepUrls))).join('\n');
+          if (sec.key === 'spoc' || keepUrls) v = v.split('\n').map(l => { const it = listItem(l); return it ? it.text : l; }).join('\n');
         } else {
           const parts = filled.map(l => { const it = listItem(l); return stripInline(mdLinks(it ? it.text : l, url)).trim(); }).filter(Boolean);
           v = parts.join(filled.every(l => listItem(l)) ? ', ' : ' ');
@@ -1536,12 +1543,29 @@
     const w = head.map((_, c) => Math.max(...all.map(r => r[c].length)));
     return all.map(r => r.map((v, c) => (c === 0 ? v.padEnd(w[c]) : v.padStart(w[c]))).join('  ').replace(/\s+$/, '')).join('\n');
   }
+  // The timesheet as a list to copy from, line by line: each project with its total and its lines, in order.
+  function timesheetGroups(entries) {
+    const by = new Map();
+    for (const x of entries) {
+      if (!by.has(x.project)) by.set(x.project, { project: x.project, min: 0, items: [] });
+      const g = by.get(x.project);
+      g.min += x.min;
+      g.items.push(x);
+    }
+    for (const g of by.values()) g.items.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+    return [...by.values()];
+  }
   // For Odoo's timesheet import: the technical field names as headers, so the columns match by themselves.
   function timesheetCsv(entries) {
     const q = v => (/[",\n]/.test(v) ? `"${String(v).replace(/"/g, '""')}"` : String(v));
     const rows = entries.map(x => [x.date, q(x.project), q(x.desc), (Math.round(x.min / 60 * 100) / 100).toFixed(2)].join(','));
     return ['date,project_id,name,unit_amount', ...rows].join('\n') + '\n';
   }
+
+  /* ---------- the project board: your own stages ---------- */
+  const DEFAULT_STAGES = ['To start', 'In progress', 'Waiting on client', 'Review'];
+  // A project's stage: its own if it still exists, otherwise the first one.
+  const stageOf = (p, stages) => (stages.some(s => s.id === p.stage) ? p.stage : (stages[0] && stages[0].id) || '');
 
   /* ---------- the project board: columns by deadline ---------- */
   const BUCKETS = [
@@ -1600,7 +1624,8 @@
     parseIcs, expandCalendar, eventsOn, busyMinutes, eventTime, eventLink, zonedMs,
     parseMeeting, parseMeetingTime, meetingLabel, unzip,
     fmtTime, fmtRangeTime, parseClock, actionKey, withDuration, rememberedActions,
-    capacity, moveGroup, timesheetEntries, timesheetDay, timesheetWeek, timesheetCsv,
+    capacity, moveGroup, timesheetEntries, timesheetDay, timesheetWeek, timesheetCsv, timesheetGroups, hhmm: hhmm2,
+    DEFAULT_STAGES, stageOf,
     BUCKETS, bucketRanges, deadlineBucket, bucketDate
   };
 })(globalThis);

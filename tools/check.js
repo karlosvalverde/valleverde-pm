@@ -594,6 +594,35 @@ test('moving one task group to another day', () => {
   assert.equal(src[3].moved, undefined, 'other groups stay');
 });
 
+console.log('0.8.0');
+test('SEO Consultant, Google Drive folder and Competitors import, export and fill in', () => {
+  const md = '**#3 Celasa**\n\n**SEO Consultant:** Ana Ruiz ana@seo.es\n**Google Drive folder:** [https://drive.google.com/x](https://drive.google.com/x)\n' +
+    '**Competidores:**\n- Rival One https://rival.one\n- [rival2.com](https://rival2.com)\n';
+  const p = C.parseProjectMarkdown(md, id);
+  assert.equal(p.fields.seo_consultant, 'Ana Ruiz ana@seo.es');
+  assert.equal(p.fields.drive_folder, 'https://drive.google.com/x');
+  assert.equal(p.fields.competitors, 'Rival One https://rival.one\nhttps://rival2.com');
+  const back = C.parseProjectMarkdown(C.projectToMarkdown({ num: 3, name: 'Celasa', fields: p.fields, todos: [], schedule: [] }), id);
+  for (const k of ['seo_consultant', 'drive_folder', 'competitors']) assert.equal(back.fields[k], p.fields[k], k);
+  const v = C.autoValues({ name: 'Celasa', num: 3, fields: p.fields, schedule: [] }, { name: 'K' }, 'en', '2026-11-30');
+  assert.equal(v.drive_folder, 'https://drive.google.com/x');
+  assert.equal(C.humanize('seo_consultant'), 'SEO Consultant');
+});
+test('the timesheet window groups lines by project, in date order', () => {
+  const e = [{ date: '2026-11-24', project: 'Partena', desc: 'Icons', min: 120 }, { date: '2026-11-23', project: 'Partena', desc: 'FU', min: 15 },
+    { date: '2026-11-23', project: 'Formech', desc: 'Call', min: 30 }];
+  const g = C.timesheetGroups(e);
+  assert.equal(JSON.stringify(g.map(x => [x.project, x.min, x.items.map(i => i.desc).join(',')])), JSON.stringify([['Partena', 135, 'FU,Icons'], ['Formech', 30, 'Call']]));
+  assert.equal(C.hhmm(135), '2:15');
+});
+test('a project without a stage, or with a deleted one, is in the first', () => {
+  const st = [{ id: 'a' }, { id: 'b' }];
+  assert.equal(C.stageOf({ stage: 'b' }, st), 'b');
+  assert.equal(C.stageOf({ stage: 'gone' }, st), 'a');
+  assert.equal(C.stageOf({}, st), 'a');
+  assert.deepEqual([...C.DEFAULT_STAGES], ['To start', 'In progress', 'Waiting on client', 'Review']);
+});
+
 await zipTest;
 if (failed) { console.log(`\n${failed} check(s) failed.`); process.exit(1); }
 console.log('\nAll checks passed.');

@@ -18,15 +18,12 @@
       <span class="grow"></span>
       <button type="button" class="save-error" id="saveState" data-act="retry-save" hidden>Not saved</button>
       <div class="menu-wrap" id="menuWrap">
-        <button type="button" class="icon" data-act="menu" aria-haspopup="menu" aria-expanded="false" aria-label="Copy the day or the week" title="Copy the day or the week" data-icon="ellipsis"></button>
+        <button type="button" class="icon" data-act="menu" aria-haspopup="menu" aria-expanded="false" aria-label="Copy the day or the week, or see the timesheet" title="Copy the day or the week, or see the timesheet" data-icon="ellipsis"></button>
         <div class="menu" id="menu" role="menu" hidden>
           <button type="button" role="menuitem" data-act="copy-day" data-icon="copy">Copy day as text</button>
           <button type="button" role="menuitem" data-act="copy-week" data-icon="copy">Copy week summary</button>
           <hr>
-          <button type="button" role="menuitem" data-act="timesheet-day" data-icon="copy">Copy timesheet for the day</button>
-          <button type="button" role="menuitem" data-act="timesheet-week" data-icon="copy">Copy timesheet for the week</button>
-          <button type="button" role="menuitem" data-act="timesheet-csv-day" data-icon="file-spreadsheet">Save the day’s timesheet as CSV…</button>
-          <button type="button" role="menuitem" data-act="timesheet-csv" data-icon="file-spreadsheet">Save the week’s timesheet as CSV…</button>
+          <button type="button" role="menuitem" data-act="timesheet-open" data-icon="clipboard-list">Timesheet…</button>
         </div>
       </div>
       <button type="button" class="icon" data-act="settings" aria-label="Settings" title="Settings (⌘,)" data-icon="settings"></button>
@@ -65,6 +62,7 @@
         <p class="left" id="left"></p>
         <p class="slack" id="slack" aria-live="polite"></p>
       </div>
+      <div class="rlabels" id="ribbonLabels" aria-hidden="true"></div>
       <div class="ribbon" id="ribbon" aria-hidden="true"></div>
       <div class="frame">
         <label>Begin <input class="clock" id="begin" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="Begin"></label>
@@ -111,8 +109,8 @@
       </section>
       <section id="projSheet" hidden>
         <div class="crumbs sticky-view">
-          <button type="button" class="icon" data-act="projects-back" aria-label="All projects" title="All projects (Esc)" data-icon="chevron-left"></button>
-          <span class="crumb">Projects</span>
+          <button type="button" class="icon" data-act="projects-back" aria-label="Back to Projects" title="Back to Projects (Esc)" data-icon="chevron-left"></button>
+          <button type="button" class="crumb" data-act="projects-back" tabindex="-1" id="projBackLabel">Projects</button>
           <span class="grow"></span>
           <button type="button" class="link" data-act="project-mail" data-icon="mail">Write an email</button>
           <button type="button" class="link" data-act="project-duplicate">Duplicate</button>
@@ -129,6 +127,7 @@
         <div class="seg sheet-tabs" role="tablist" aria-label="Project sections">
           <button type="button" role="tab" data-act="sheet-tab" data-tab="project" id="st-project" aria-controls="sheetProject">Project</button>
           <button type="button" role="tab" data-act="sheet-tab" data-tab="copy" id="st-copy" aria-controls="sheetCopy">Website copy</button>
+          <button type="button" role="tab" data-act="sheet-tab" data-tab="emails" id="st-emails" aria-controls="sheetEmails">Emails</button>
         </div>
         <div id="sheetProject" role="tabpanel" aria-labelledby="st-project">
         <section class="block" aria-labelledby="h-ptodos">
@@ -145,6 +144,7 @@
         </section>
         </div>
         <div id="sheetCopy" role="tabpanel" aria-labelledby="st-copy" hidden></div>
+        <div id="sheetEmails" role="tabpanel" aria-labelledby="st-emails" hidden></div>
       </section>
     </main>
 
@@ -155,12 +155,13 @@
           <button type="button" class="btn ghost" data-act="cat-new" data-icon="folder-plus">New category</button>
           <button type="button" class="btn" data-act="tpl-new" data-icon="plus">New template</button>
         </div>
+        <p class="mail-for" id="mailFor" hidden></p>
         <div id="tplItems"></div>
       </section>
       <section id="mailCompose" hidden>
         <div class="crumbs sticky-view">
-          <button type="button" class="icon" data-act="mail-back" aria-label="All templates" title="All templates (Esc)" data-icon="chevron-left"></button>
-          <span class="crumb">Mail templates</span>
+          <button type="button" class="icon" data-act="mail-back" aria-label="Back to Mail templates" title="Back to Mail templates (Esc)" data-icon="chevron-left"></button>
+          <button type="button" class="crumb" data-act="mail-back" tabindex="-1" id="mailBackLabel">Mail templates</button>
           <span class="grow"></span>
           <button type="button" class="link" data-act="tpl-edit" id="tplEditBtn" data-icon="pencil">Edit template</button>
         </div>
@@ -199,6 +200,11 @@
       </footer>
     </form>
   </dialog>
+  <div class="menu stage-menu" id="stageMenu" role="menu" hidden>
+    <button type="button" role="menuitem" data-act="stage-rename" data-icon="pencil">Rename</button>
+    <button type="button" role="menuitem" class="danger" data-act="stage-delete" data-icon="trash-2">Delete</button>
+  </div>
+  <div class="ribbon-tip" id="ribbonTip" role="tooltip" hidden></div>
   <div class="picker colorpop" id="colorPop" role="dialog" aria-labelledby="colorPopHead" hidden>
     <p class="pick-head" id="colorPopHead"></p>
     <div class="swatches" id="colorPopList"></div>
@@ -297,7 +303,10 @@
           <dt><kbd>↑</kbd> <kbd>↓</kbd> <kbd>Return</kbd></dt><dd>On an empty project line, pick a project from the list; under a linked project, pick one of its to-dos. Esc closes the list and keeps your text</dd>
           <dt><kbd data-mod>⌘</kbd>+<kbd>L</kbd></dt><dd>Link a task to a project or one of its to-dos</dd>
           <dt><kbd data-mod>⌘</kbd>+<kbd>K</kbd></dt><dd>Add or change a link, while writing an email</dd>
-          <dt><kbd>↑</kbd> <kbd>↓</kbd> on the dots</dt><dd>Move a project or a template up or down the list</dd>
+          <dt><kbd>↑</kbd> <kbd>↓</kbd> on the dots</dt><dd>Move a project, a template or a phase up or down the list; <kbd>←</kbd> <kbd>→</kbd> move a stage on the board</dd>
+          <dt><kbd data-alt>Option</kbd>+<kbd>↑</kbd> <kbd>↓</kbd> in a phase</dt><dd>Move the phase in the project schedule</dd>
+          <dt><kbd data-mod>⌘</kbd>+click</dt><dd>On a line of the plan that belongs to a project, open the project (so does clicking its chip)</dd>
+          <dt><kbd data-mod>⌘</kbd>+<kbd>[</kbd>, <kbd>Esc</kbd></dt><dd>Back to where you were, like ‹; the mouse’s back button and a two-finger swipe to the right do it too</dd>
           <dt><kbd data-mod>⌘</kbd>+<kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></dt><dd>Plan, Projects, Mail</dd>
         </dl>
         <p class="hint">Write a duration anywhere in a line, like 15m, 2h or 1h30, and it counts toward the time left.</p>
@@ -371,6 +380,39 @@
       <footer>
         <button class="btn ghost" value="cancel">Cancel</button>
         <button type="button" class="btn" data-act="date-apply" id="ddGo">Set deadline</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog id="stageDlg" aria-labelledby="sd-title">
+    <form method="dialog" class="sheet narrow">
+      <h2 id="sd-title">Delete the stage?</h2>
+      <p id="sdBody"></p>
+      <label class="ef">Move its projects to<select id="sdTo"></select></label>
+      <footer>
+        <button class="btn ghost" value="cancel">Cancel</button>
+        <button type="button" class="btn" data-act="stage-apply">Delete and move</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog id="tsDlg" class="wide" aria-labelledby="ts-title">
+    <form method="dialog" class="sheet">
+      <div class="ts-head">
+        <h2 id="ts-title">Timesheet</h2>
+        <div class="seg" role="group" aria-label="Show">
+          <button type="button" data-act="ts-mode" data-mode="day" aria-pressed="true">Day</button>
+          <button type="button" data-act="ts-mode" data-mode="week" aria-pressed="false">Week</button>
+        </div>
+        <span class="grow"></span>
+        <button type="button" class="btn ghost small" data-act="ts-copy-all" data-icon="copy">Copy all</button>
+        <button type="button" class="btn ghost small" data-act="ts-csv" data-icon="file-spreadsheet">Save as CSV…</button>
+      </div>
+      <p class="ts-when"><span id="tsWhen"></span> <span class="note" id="tsTotal"></span></p>
+      <p class="hint">Point at a line and choose its copy button to copy the description, ready for a line in Odoo. Click a time to copy the time. What you’ve copied stays marked while this window is open.</p>
+      <div class="ts-body" id="tsBody"></div>
+      <footer>
+        <button class="btn" value="close">Done</button>
       </footer>
     </form>
   </dialog>

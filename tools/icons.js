@@ -5,7 +5,8 @@ import { readFile, writeFile } from 'node:fs/promises';
 const NAMES = [
   'calendar-check', 'folder-kanban', 'mail', 'chevron-left', 'chevron-right', 'ellipsis', 'settings',
   'calendar', 'calendar-range', 'calendar-plus', 'list', 'kanban', 'plus', 'folder-plus', 'import', 'square-check-big',
-  'refresh-cw', 'link', 'video', 'trash-2', 'copy', 'send', 'file-spreadsheet', 'pencil', 'sparkles', 'palette'
+  'refresh-cw', 'link', 'video', 'trash-2', 'copy', 'send', 'file-spreadsheet', 'pencil', 'sparkles', 'palette',
+  'external-link', 'check', 'mail-plus', 'mail-check', 'clipboard-list', 'files'
 ];
 const pkg = new URL('../node_modules/lucide-static/', import.meta.url);
 const { version } = JSON.parse(await readFile(new URL('package.json', pkg), 'utf8'));

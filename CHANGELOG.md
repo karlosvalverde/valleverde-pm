@@ -5,6 +5,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-11-30
+
+The data file moves to `schema: 7`. A 0.7 app opens it read-only, so update the app on every Mac that shares the file.
+
+### Added
+- **Your own stages on the board.** **Group by: Stage | Deadline** at the top of the board. Stage has columns of your own, starting with To start, In progress, Waiting on client and Review, with every project in the first; new projects go there too. **Add stage** adds a column; its ⋯ menu renames or deletes it, and its dots move it (or ← and → on the dots). Deleting a stage asks where its projects go; no project is ever deleted. Drag a card to another column to change its stage, with **Undo**. The list shows each project's stage next to its name, and the project sheet has a **Stage** field.
+- **Emails kept with each project.** An **Emails** tab on the project sheet, with **To send** and **Sent**. Writing from a template for a project keeps the email there as soon as you fill in or change something, and you can go back to it any time. **Blank email** starts one without a template. The app still doesn't send email: after **Copy email** or **Open in mail app** it offers **Mark as sent**, which keeps the email as it went, with the date. **Duplicate** starts a new one from it, and **Mark as not sent** puts it back.
+- **Phases you can reorder** in the project schedule, like the lines of the plan: drag them by the dots, or press Option+↑ or ↓ in a phase. Numbers follow the new order; dates and checks stay. ⌘Z undoes it.
+- **From the plan to the project.** The project chip on a line (“#1 Partena”) opens the project. Changing the link moved to the small link button next to it, and ⌘L. ⌘-click on a line that belongs to a project opens it too, and so does a click on a task in the week view (dragging still moves it).
+- **Back to where you were.** The ‹ on a project or an email now says where it goes (“‹ Plan”, “‹ Projects”, “‹ Partena”) and goes back along the way you came: Plan → Partena → an email → ‹ Partena → ‹ Plan, to the same day and view. Esc, ⌘[, the mouse's back button and a two-finger swipe to the right do the same.
+- **Three fields in Details:** **SEO Consultant** (name and email), **Google Drive folder** (with Open) and **Competitors** (one per line; their websites open with a click). They're in Markdown export and import, and `{{seo_consultant}}` and `{{drive_folder}}` fill in in templates.
+- **A timesheet window:** **Timesheet…** in the ⋯ menu of the plan shows the day or the week, project by project. Point at a line and its copy button copies the description for a line in Odoo; click a time to copy the time. What you've copied stays marked while the window is open. **Copy all** and **Save as CSV…** are at the top.
+
+### Changed
+- **The day bar says what it shows.** Labels above it: **Done**, **To do**, **Meetings**, **Free** and, when the day doesn't fit, **Over**, each with its time; a label too long for its part is left out. Pointing at any part of a bar, in the day or the week, says what it is at once (“Interbat · 2h”).
+- **Colours on the bar are for projects only.** Done is striped grey, and tasks without a project are plain grey.
+- **No greens among project colours,** so nothing looks like the app's green: Olive is now Navy and Lime is now Plum, and projects that had them change by themselves.
+- **Board cards show their project's colour as a dot** next to the name instead of a stripe. A card takes a light wash of the colour when you point at it, and a stronger one while it's pressed, focused or dragged, and when it's the project you last opened.
+- The four timesheet entries of the ⋯ menu are now in the timesheet window.
+
 ## [0.7.0] - 2026-11-20
 
 ### Added

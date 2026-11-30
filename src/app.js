@@ -1,8 +1,8 @@
 /* Valleverde PM: the interface. Logic that doesn't touch the page lives in core.js. */
 (() => {
   'use strict';
-  const APP_VERSION = '0.7.0';
-  const SCHEMA = 6;
+  const APP_VERSION = '0.8.0';
+  const SCHEMA = 7;
   const C = globalThis.Core;
 
   const $ = (s, r = document) => r.querySelector(s);
@@ -70,7 +70,7 @@
     view: 'plan', date: today(), today: today(),
     project: null, selecting: false, sel: new Set(), dateEdit: null,
     sheetTab: 'project', copyLang: null, openPages: new Set(), briefOpen: false,
-    mail: { tpl: null, project: '', lang: null, editing: false, editText: false },
+    mail: { tpl: null, project: '', lang: null, editing: false, editText: false, email: null },
     openCats: new Set(), renameCat: null
   };
 
@@ -80,7 +80,8 @@
       settings: {
         begin: '09:30', end: '18:30', me: { name: '', signature: '', lang: 'en' },
         defaultSchedule: C.DEFAULT_SCHEDULE.slice(), assistant: 'claude-desktop',
-        meetingsInBudget: true, calendarHint: true, timeFormat: 'system'
+        meetingsInBudget: true, calendarHint: true, timeFormat: 'system',
+        stages: C.DEFAULT_STAGES.map(name => ({ id: uid(), name }))
       },
       weeks: {}, days: {}, projects: [], templates: [], templateCats: [], calendars: [], drafts: {}, meetings: {}, forgottenActions: []
     };
@@ -101,10 +102,12 @@
   const showTime = t => C.fmtTime(t, use12());
 
   // A colour per project, to tell them apart: in the list, on the board, in the plan, the week and the day ribbon.
+  // No greens: green is the app's own colour, for what's free. Olive and Lime (until 0.7) became Navy and Plum.
   const COLORS = {
     teal: 'Teal', blue: 'Blue', violet: 'Violet', pink: 'Pink', orange: 'Orange', amber: 'Amber',
-    olive: 'Olive', slate: 'Slate', rose: 'Rose', cyan: 'Cyan', brown: 'Brown', lime: 'Lime'
+    navy: 'Navy', slate: 'Slate', rose: 'Rose', cyan: 'Cyan', brown: 'Brown', plum: 'Plum'
   };
+  const OLD_COLORS = { olive: 'navy', lime: 'plum' };
   // The first colour no project has yet; when all are taken, the least used one.
   function freeColor(projects, except) {
     const count = Object.fromEntries(Object.keys(COLORS).map(k => [k, 0]));
@@ -139,6 +142,13 @@
     if (o.settings && ['24', '12', 'system'].includes(o.settings.timeFormat)) b.settings.timeFormat = o.settings.timeFormat;
     if (o.settings && o.settings.planView === 'week') b.settings.planView = 'week';
     if (o.settings && o.settings.projectView === 'board') b.settings.projectView = 'board';
+    if (o.settings && o.settings.boardGroup === 'stage') b.settings.boardGroup = 'stage';
+    // Your own stages for the board. Before 0.8 there were none: the starting ones, with every project in the first.
+    if (o.settings && Array.isArray(o.settings.stages)) {
+      const seen = new Set();
+      const st = arr(o.settings.stages).map(x => ({ id: String(x.id || uid()), name: str(x.name) })).filter(x => !seen.has(x.id) && seen.add(x.id));
+      if (st.length) b.settings.stages = st;
+    }
     if (Array.isArray(o.forgottenActions)) b.forgottenActions = o.forgottenActions.filter(k => typeof k === 'string').slice(-500);
     if (o.settings && o.settings.calendarHint === false) b.settings.calendarHint = false;
     if (o.settings && Array.isArray(o.settings.defaultSchedule)) b.settings.defaultSchedule = o.settings.defaultSchedule.map(str).filter(x => x.trim());
@@ -151,10 +161,13 @@
       const schedule = Array.isArray(p.schedule)
         ? arr(p.schedule).map(x => ({ id: String(x.id || uid()), text: str(x.text), date: C.isDate(x.date) ? x.date : '', done: !!x.done }))
         : C.scheduleFrom(b.settings.defaultSchedule, uid);
+      const color = COLORS[p.color] ? p.color : COLORS[OLD_COLORS[p.color]] ? OLD_COLORS[p.color] : '';
       return {
         id: String(p.id || uid()), num: Number.isInteger(p.num) && p.num > 0 ? p.num : 0,
-        name: str(p.name), archived: !!p.archived, lang: okLang(p.lang), color: COLORS[p.color] ? p.color : '',
-        fields, schedule, todos: C.normalize(arr(p.todos).map(line), 1), copy: normalizeCopy(p.copy)
+        name: str(p.name), archived: !!p.archived, lang: okLang(p.lang), color,
+        stage: C.stageOf({ stage: str(p.stage) }, b.settings.stages),
+        fields, schedule, todos: C.normalize(arr(p.todos).map(line), 1), copy: normalizeCopy(p.copy),
+        emails: arr(p.emails).map(normalizeEmail).filter(Boolean)
       };
     });
     // Until 0.5 the number was set by hand; from 0.6 it is the position in the list, in the same order as before.
@@ -180,11 +193,21 @@
     }
     const month = Date.now() - 31 * 864e5;
     for (const [k, d] of Object.entries(o.drafts && typeof o.drafts === 'object' ? o.drafts : {})) {
-      if (!d || typeof d !== 'object' || !(d.at > month) || !b.templates.some(t => k.startsWith(t.id + '|'))) continue;
+      const t = b.templates.find(x => k.startsWith(x.id + '|'));
+      if (!d || typeof d !== 'object' || !t) continue;
       const fields = {};
       for (const [n, v] of Object.entries(d.fields || {})) if (typeof v === 'string' && v) fields[n] = v;
       const text = {};
       for (const l of C.LANGS) if (d.text && d.text[l] && typeof d.text[l].body === 'string') text[l] = part(d.text[l]);
+      // Until 0.8, an email for a project was a draft per template and project: it moves to the project's emails.
+      const pr = b.projects.find(x => k === `${t.id}|${x.id}`);
+      if (pr) {
+        if (!(d.toTouched || Object.keys(fields).length || Object.keys(text).length)) continue;
+        const lang = Object.keys(text)[0] || pr.lang;
+        pr.emails.unshift(normalizeEmail({ id: uid(), tpl: t.id, name: t.name, lang, to: d.to, toTouched: d.toTouched, fields, text, created: d.at, at: d.at }));
+        continue;
+      }
+      if (!(d.at > month)) continue;
       b.drafts[k] = { at: d.at, to: str(d.to), toTouched: !!d.toTouched, fields, text };
     }
     if (Number.isFinite(o.savedAt)) b.savedAt = o.savedAt;
@@ -203,6 +226,25 @@
       b.days[k] = day;
     }
     return b;
+  }
+
+  // An email kept with its project: a draft to send, from a template or blank, or one marked as sent, kept as it went.
+  function normalizeEmail(e) {
+    if (!e || typeof e !== 'object') return null;
+    const str = v => (typeof v === 'string' ? v : '');
+    const fields = {};
+    for (const [n, v] of Object.entries(e.fields || {})) if (typeof v === 'string' && v) fields[n] = v;
+    const text = {};
+    for (const l of C.LANGS) if (e.text && e.text[l] && typeof e.text[l].body === 'string') text[l] = { subject: str(e.text[l].subject), body: e.text[l].body };
+    const out = {
+      id: String(e.id || uid()), tpl: str(e.tpl), name: str(e.name), lang: okLang(e.lang),
+      to: str(e.to), toTouched: !!e.toTouched, fields, text,
+      created: Number(e.created) || Date.now(), at: Number(e.at) || Number(e.created) || Date.now()
+    };
+    if (e.sent && typeof e.sent === 'object' && Number(e.sent.at)) {
+      out.sent = { at: Number(e.sent.at), to: str(e.sent.to), subject: str(e.sent.subject), body: str(e.sent.body), raw: str(e.sent.raw) || str(e.sent.body) };
+    }
+    return out;
   }
 
   const CAL_COLORS = ['#3d7a50', '#3a6ea5', '#b0573b', '#8a5bb0', '#b08a2e', '#3a8f8f'];
@@ -353,7 +395,8 @@
       const chips = C.groups(L).filter(([s]) => !L[s].done && !L[s].moved).map(([s]) => {
         const m = C.groupMinutes(L, s).open || C.duration(L[s].text);
         const name = L[s].text.trim() || 'Untitled';
-        return `<span class="wchip${projColor(L[s].ref && L[s].ref.p)}" data-chip="${esc(L[s].id)}" data-date="${d}" title="Drag to another day">${esc(name)}${m ? ` <b>${C.fmtDur(m)}</b>` : ''}</span>`;
+        const p = L[s].ref && proj(L[s].ref.p);
+        return `<span class="wchip${projColor(L[s].ref && L[s].ref.p)}${p ? ' linked' : ''}" data-chip="${esc(L[s].id)}" data-date="${d}"${p ? ` data-pid="${esc(p.id)}"` : ''} title="${p ? `Click to open ${esc(projectTitle(p))}; drag` : 'Drag'} to move it to another day">${esc(name)}${m ? ` <b>${C.fmtDur(m)}</b>` : ''}</span>`;
       }).join('');
       const fig = plan.cap === null ? '' : `<span class="wplan">${C.fmtDur(plan.left + plan.done)} of ${C.fmtDur(plan.cap)}</span>` +
         `<span class="slack ${plan.free >= 0 ? 'free' : 'over'}">${plan.free >= 0 ? `${C.fmtDur(plan.free)} free` : `${C.fmtDur(-plan.free)} over`}</span>`;
@@ -411,6 +454,7 @@
       chip.classList.remove('dragging');
       document.body.classList.remove('sorting');
       if (apply && moved && to) moveChip(chip.dataset.chip, chip.dataset.date, to);
+      else if (apply && !moved && chip.dataset.pid) openProject(chip.dataset.pid);
     };
     box.addEventListener('pointerup', () => end(true));
     box.addEventListener('pointercancel', () => end(false));
@@ -419,12 +463,74 @@
   /* ---------- timesheets ---------- */
   const projName = id => { const p = proj(id); return p ? p.name.trim() || `Project ${p.num}` : ''; };
   const weekEntries = () => C.timesheetEntries(D.days, Array.from({ length: 7 }, (_, i) => C.addDays(week(), i)), projName);
+  /* The timesheet window: the day or the week, a project at a time, to copy into Odoo line by line. A line's copy
+     button copies its description; its time copies the time, as Odoo has them in separate fields. What you've
+     copied is marked until the window closes, so you don't lose your place. */
+  const ts = { mode: 'day', copied: new Set(), list: [] };
+  function openTimesheet(mode) {
+    ts.mode = mode === 'week' ? 'week' : 'day';
+    ts.copied.clear();
+    renderTimesheet();
+    $('#tsDlg').showModal();
+  }
+  const tsEntries = () => (ts.mode === 'week' ? weekEntries() : C.timesheetEntries(D.days, [ui.date], projName));
+  function renderTimesheet() {
+    const entries = tsEntries();
+    const groups = C.timesheetGroups(entries);
+    const total = entries.reduce((a, x) => a + x.min, 0);
+    for (const b of document.querySelectorAll('[data-act="ts-mode"]')) b.setAttribute('aria-pressed', String(b.dataset.mode === ts.mode));
+    $('#tsWhen').textContent = ts.mode === 'week' ? C.fmtRange(week()) : C.fmtLong(ui.date, ui.date.slice(0, 4) !== today().slice(0, 4));
+    $('#tsTotal').textContent = total ? `${C.hhmm(total)} in all` : '';
+    $('[data-act="ts-copy-all"]').disabled = $('[data-act="ts-csv"]').disabled = !entries.length;
+    ts.list = [];
+    const key = (...k) => k.join('|');
+    const cell = (k, text, what, cls, label) => {
+      ts.list.push(text);
+      const i = ts.list.length - 1;
+      return `<button type="button" class="${cls}${ts.copied.has(k) ? ' copied' : ''}" data-act="ts-copy" data-i="${i}" data-k="${esc(k)}" data-what="${what}" title="Copy ${esc(label)}">`;
+    };
+    const wd = d => C.parseYmd(d).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric' });
+    $('#tsBody').innerHTML = !groups.length
+      ? `<p class="empty">Nothing checked as done ${ts.mode === 'week' ? 'this week' : 'that day'} with a duration. Only checked lines with a time, like “15m FU”, count.</p>`
+      : groups.map((g, gi) =>
+        `<section class="ts-proj"><div class="ts-line head">` +
+        `${cell(key('p', gi), g.project, 'project', 'ts-desc', `the project name, ${g.project}`)}<span class="ts-text">${esc(g.project)}</span>${icon('copy')}</button>` +
+        `<span class="ts-time total">${C.hhmm(g.min)}</span></div>` +
+        g.items.map((x, ii) => {
+          const k = key('l', gi, ii, x.date, x.desc);
+          const done = ts.copied.has(k + '|d') || ts.copied.has(k + '|t');
+          return `<div class="ts-line${done ? ' copied' : ''}">${ts.mode === 'week' ? `<span class="ts-day">${esc(wd(x.date))}</span>` : ''}` +
+            `${cell(k + '|d', x.desc, 'description', 'ts-desc', `“${x.desc}”`)}<span class="ts-text">${esc(x.desc)}</span>${icon('copy')}</button>` +
+            `${cell(k + '|t', C.hhmm(x.min), 'time', 'ts-time', `the time, ${C.hhmm(x.min)}`)}${C.hhmm(x.min)}</button></div>`;
+        }).join('') + '</section>').join('');
+  }
+  async function tsCopy(el) {
+    const text = ts.list[Number(el.dataset.i)];
+    if (text === undefined) return;
+    await copy(text, el.dataset.what === 'time' ? `Copied ${text}` : `Copied “${text}”`);
+    ts.copied.add(el.dataset.k);
+    el.classList.add('copied');
+    el.closest('.ts-line').classList.add('copied');
+  }
+  function tsCopyAll() {
+    const entries = tsEntries();
+    const text = ts.mode === 'week' ? C.timesheetWeek(entries, week()) : C.timesheetDay(entries, ui.date);
+    if (text) copy(text, ts.mode === 'week' ? 'Timesheet for the week copied' : 'Timesheet for the day copied');
+  }
+  async function tsCsv() {
+    const entries = tsEntries();
+    if (!entries.length) return;
+    try {
+      const where = await Backend.saveCsv(`Timesheet ${ts.mode === 'week' ? week() : ui.date}.csv`, C.timesheetCsv(entries));
+      if (where) toast(`Saved to ${where}`);
+    } catch (e) { toast(String((e && e.message) || e)); }
+  }
 
   /* ---------- undo and redo ----------
      Every change is a step, except that typing in one field is one step until you leave it or pause.
      A step is the whole data as it was. Views (day or week, list or board) aren't steps. */
   const undo = { back: [], fwd: [], base: '', field: null, at: 0, busy: false };
-  const VIEW_SETTINGS = ['planView', 'projectView', 'calendarHint'];
+  const VIEW_SETTINGS = ['planView', 'projectView', 'calendarHint', 'boardGroup'];
   function undoReset() { undo.back = []; undo.fwd = []; undo.base = JSON.stringify(D); undo.field = null; }
   function typingField() {
     const el = document.activeElement;
@@ -704,7 +810,8 @@
   /* ---------- reordering lists by their grip ----------
      Works with a mouse, a trackpad or touch: press the dots and move. The arrow keys move a focused grip.
      opts.accept(dragEl, targetEl) says where an item may land; opts.drop(dragEl, targetEl, where) applies it,
-     where is 'before', 'after' or 'into' (for opts.into targets, such as a category). */
+     where is 'before', 'after' or 'into' (for opts.into targets, such as a category).
+     opts.axis 'x' compares left and right instead of above and below, for columns side by side. */
   function sortable(container, opts) {
     let drag = null;
     const item = opts.item || '[data-sort-id]';
@@ -724,7 +831,7 @@
       if (!el) return;
       e.preventDefault();
       g.focus({ preventScroll: true });
-      drag = { el, grip: g, y0: e.clientY, x: e.clientX, y: e.clientY, moved: false, target: null, raf: 0 };
+      drag = { el, grip: g, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, moved: false, target: null, raf: 0 };
       try { g.setPointerCapture(e.pointerId); } catch {}
     });
     const track = () => {
@@ -738,7 +845,8 @@
       const t = under && under.closest(item);
       if (t && t !== drag.el && container.contains(t) && !drag.el.contains(t) && opts.accept(drag.el, t)) {
         const r = t.getBoundingClientRect();
-        const where = opts.into && opts.into(drag.el, t) ? 'into' : drag.y > r.top + r.height / 2 ? 'after' : 'before';
+        const past = opts.axis === 'x' ? drag.x > r.left + r.width / 2 : drag.y > r.top + r.height / 2;
+        const where = opts.into && opts.into(drag.el, t) ? 'into' : past ? 'after' : 'before';
         t.classList.add(`drop-${where}`);
         drag.target = { el: t, where };
       }
@@ -748,7 +856,7 @@
       if (!drag) return;
       drag.x = e.clientX; drag.y = e.clientY;
       if (!drag.moved) {
-        if (Math.abs(e.clientY - drag.y0) < 4) return;
+        if (Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0) < 4) return;
         drag.moved = true;
         drag.el.classList.add('dragging');
         document.body.classList.add('sorting');
@@ -764,10 +872,13 @@
     container.addEventListener('pointercancel', stop);
     container.addEventListener('keydown', e => {
       const g = e.target.closest && e.target.closest('[data-grip]');
-      if (!g || readOnly || e.metaKey || e.ctrlKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
-      e.preventDefault();
+      const keys = opts.axis === 'x' ? ['ArrowLeft', 'ArrowRight'] : ['ArrowUp', 'ArrowDown'];
+      if (!g || readOnly || e.metaKey || e.ctrlKey || !keys.includes(e.key)) return;
       const el = g.closest(item);
-      if (el && opts.step) opts.step(el, e.key === 'ArrowUp' ? -1 : 1);
+      if (!el || !container.contains(el)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (opts.step) opts.step(el, e.key === keys[0] ? -1 : 1);
     });
   }
   // After a list is drawn again, put the focus back on the grip that was moved.
@@ -778,6 +889,18 @@
 
   /* ---------- outlines on the page ---------- */
   let goalsOL, tasksOL, projTodosOL;
+  // ⌘-click on a line of the plan that belongs to a project opens the project.
+  $('#tasks').addEventListener('click', e => {
+    if (!(e.metaKey || e.ctrlKey) || !e.target.matches('input.txt')) return;
+    const row = e.target.closest('.row[data-id]');
+    const L = viewDay(ui.date).lines;
+    const i = row ? L.findIndex(l => l.id === row.dataset.id) : -1;
+    const p = i >= 0 ? lineProject(L, i) : null;
+    if (!p) return;
+    e.preventDefault();
+    flush();
+    openProject(p.id);
+  }, true);
   function onListChange(kind) {
     changed();
     renderBudget();
@@ -857,6 +980,7 @@
     closeColorPop(false);
     if (v !== 'projects') { ui.selecting = false; ui.sel.clear(); }
     ui.view = v;
+    if (v !== 'projects') document.body.classList.remove('wide');
     if ('project' in opts) ui.project = opts.project;
     render();
     window.scrollTo(0, 0);
@@ -929,55 +1053,87 @@
     $('#doneTotal').textContent = plan.done ? `${C.fmtDur(plan.done)} done` : '';
     $('#meetTotal').textContent = plan.meet ? `${C.fmtDur(plan.meet)} of meetings` : '';
     $('#meetTotal').title = plan.meet ? 'Meetings in your working hours count against the free time. Change this in Settings, under Calendars.' : '';
-    drawRibbon($('#ribbon'), day, plan);
+    drawRibbon($('#ribbon'), day, plan, $('#ribbonLabels'));
   }
 
-  // The working day shared out, left to right: done, still to do (in goal colours), meetings, then free.
-  // What doesn't fit runs past a mark at the end of the day, in red.
-  function drawRibbon(r, day, plan) {
+  // The working day shared out, left to right: done (striped grey), still to do (each project in its colour, tasks
+  // without a project in plain grey), meetings, then free. What doesn't fit runs past a mark at the end, in red.
+  // On the day's own bar, labels above say what each part is; on any bar, pointing at a part says it at once.
+  function drawRibbon(r, day, plan, labels) {
     r.replaceChildren();
-    if (plan.cap === null) { r.hidden = true; return; }
+    if (labels) labels.replaceChildren();
+    if (plan.cap === null) { r.hidden = true; if (labels) labels.hidden = true; return; }
     r.hidden = false;
     const cap = plan.cap;
     const used = plan.done + plan.left + plan.meet;
     const span = Math.max(cap, used);
     const pct = x => `${(x / span) * 100}%`;
-    const add = (cls, from, to, title) => {
+    const add = (cls, from, to, tip) => {
       to = Math.min(to, cap);
       if (to <= from) return null;
       const s = document.createElement('span');
       s.className = cls;
       s.style.left = pct(from);
       s.style.width = pct(to - from);
-      if (title) s.title = title;
+      if (tip) s.dataset.tip = tip;
       r.append(s);
       return s;
     };
     for (let h = 60; h < cap; h += 60) add('tick', h, h + span / 900);
-    let at = 0;
-    add('seg done', 0, plan.done, plan.done ? `Done: ${C.fmtDur(plan.done)}` : '');
-    at = plan.done;
+    add('seg done', 0, plan.done, plan.done ? `Done · ${C.fmtDur(plan.done)}` : '');
+    let at = plan.done;
     for (const part of planParts(day)) {
-      add(part.color ? `seg plan gc gc-${part.color}` : 'seg plan', at, at + part.min, `${part.label}: ${C.fmtDur(part.min)}`);
+      add(part.color ? `seg plan gc gc-${part.color}` : 'seg plan', at, at + part.min, `${part.label} · ${C.fmtDur(part.min)}`);
       at += part.min;
     }
-    add('seg meetings', at, at + plan.meet, plan.meet ? `Meetings: ${C.fmtDur(plan.meet)}` : '');
+    add('seg meetings', at, at + plan.meet, plan.meet ? `Meetings · ${C.fmtDur(plan.meet)}` : '');
     at += plan.meet;
+    const free = Math.max(0, cap - used);
+    if (free) add('seg freepart', at, cap, `Free · ${C.fmtDur(free)}`);
     if (used > cap) {
       const o = document.createElement('span');
       o.className = 'seg over';
       o.style.left = pct(cap);
       o.style.width = pct(used - cap);
-      o.title = `Over: ${C.fmtDur(used - cap)}`;
+      o.dataset.tip = `Over · ${C.fmtDur(used - cap)}`;
       r.append(o);
       const m = document.createElement('span');
       m.className = 'endmark';
       m.style.left = pct(cap);
       r.append(m);
     }
-    r.title = `${C.fmtRangeTime(day.begin, day.end, use12())}: ${C.fmtDur(cap)}`;
+    r.dataset.tip = `${C.fmtRangeTime(day.begin, day.end, use12())} · ${C.fmtDur(cap)}`;
+    r.removeAttribute('title');
+    if (!labels) return;
+    // One label per kind of block, over the whole of it: Done, To do (whatever its colours), Meetings, Free, Over.
+    labels.hidden = false;
+    const blocks = [
+      ['done', 'Done', 0, Math.min(plan.done, cap)],
+      ['todo', 'To do', plan.done, Math.min(plan.done + plan.left, cap)],
+      ['meet', 'Meetings', plan.done + plan.left, Math.min(plan.done + plan.left + plan.meet, cap)],
+      ['free', 'Free', used, cap],
+      ['over', 'Over', cap, used]
+    ];
+    const total = { done: plan.done, todo: plan.left, meet: plan.meet, free, over: Math.max(0, used - cap) };
+    for (const [k, name, from, to] of blocks) {
+      if (to <= from || !total[k]) continue;
+      const l = document.createElement('span');
+      l.className = `rlabel ${k}`;
+      l.style.left = pct(from);
+      l.style.width = pct(to - from);
+      l.textContent = `${name} ${C.fmtDur(total[k])}`;
+      l.dataset.short = C.fmtDur(total[k]);
+      labels.append(l);
+    }
+    // A label too long for its block shows just the time; if even that doesn't fit (15 minutes, say), it's left out.
+    // Pointing at the block still says what it is.
+    for (const l of labels.children) {
+      if (l.scrollWidth <= l.clientWidth + 1) continue;
+      l.textContent = l.dataset.short;
+      if (l.scrollWidth > l.clientWidth + 1) l.classList.add('nofit');
+    }
   }
-  // Open work per top-level line, in order, with the colour of the goal it serves; next to each other when alike.
+  // Open work per top-level line, in order, with its project's colour; next to each other when alike.
   function planParts(day) {
     const L = day.lines || [];
     const out = [];
@@ -986,13 +1142,32 @@
       if (!min) continue;
       const p = L[s].ref && proj(L[s].ref.p);
       const color = p && COLORS[p.color] ? p.color : '';
-      const label = L[s].text.trim() || 'Untitled';
+      const label = p ? p.name.trim() || `#${p.num}` : L[s].text.trim() || 'Untitled';
       const last = out[out.length - 1];
-      if (last && last.color === color) { last.min += min; last.label = `${last.label}, ${label}`; }
+      if (last && last.color === color && (color || !p)) { last.min += min; if (!last.label.split(', ').includes(label)) last.label = `${last.label}, ${label}`; }
       else out.push({ min, color, label });
     }
     return out;
   }
+  // The label that follows the pointer over a bar, at once rather than after the system's delay.
+  (() => {
+    const tip = $('#ribbonTip');
+    const hide = () => { tip.hidden = true; };
+    document.addEventListener('pointermove', e => {
+      const bar = e.target.closest && e.target.closest('.ribbon');
+      if (!bar || bar.hidden || document.body.classList.contains('sorting')) { hide(); return; }
+      const seg = e.target.closest('[data-tip]');
+      const text = seg ? seg.dataset.tip : '';
+      if (!text) { hide(); return; }
+      if (tip.textContent !== text) tip.textContent = text;
+      tip.hidden = false;
+      const w = tip.offsetWidth;
+      tip.style.left = `${Math.max(6, Math.min(e.clientX - w / 2, window.innerWidth - w - 6))}px`;
+      tip.style.top = `${bar.getBoundingClientRect().bottom + 6}px`;
+    });
+    document.addEventListener('scroll', hide, true);
+    window.addEventListener('blur', hide);
+  })();
 
   function previousDayWithLines(date) {
     return Object.keys(D.days).filter(k => k < date && D.days[k].lines.length).sort().pop() || null;
@@ -1397,14 +1572,15 @@
     const own = l.ref && proj(l.ref.p);
     const parent = l.level ? lineProject(L, C.groupStart(L, i)) : null;
     const todo = own && l.ref.t ? own.todos.find(t => t.id === l.ref.t) : null;
-    const ro = readOnly ? ' disabled' : '';
+    // The chip opens the project; the small link button next to it (or ⌘L) changes what the line is linked to.
+    const relink = readOnly ? '' : `<button type="button" class="icon relink" data-act="link-line" aria-label="Change the link (${MOD}L)" title="Change the link (${MOD}L)">${icon('link')}</button>`;
     if (todo) {
-      return `<button type="button" class="pchip todo${colorClass(own.color)}" data-act="link-line" title="To-do of ${esc(projectTitle(own))}: ${esc(todo.text)}"${ro}>` +
-        `${own !== parent ? `${esc(projectTitle(own))}, ` : ''}to-do</button>`;
+      return `<button type="button" class="pchip todo${colorClass(own.color)}" data-act="open-line-project" data-pid="${esc(own.id)}" title="To-do of ${esc(projectTitle(own))}: ${esc(todo.text)}. Click to open the project">` +
+        `${own !== parent ? `${esc(projectTitle(own))}, ` : ''}to-do</button>${relink}`;
     }
-    if (own && own !== parent) return `<button type="button" class="pchip${colorClass(own.color)}" data-act="link-line" title="Linked to ${esc(projectTitle(own))}"${ro}>${esc(projectTitle(own))}</button>`;
+    if (own && own !== parent) return `<button type="button" class="pchip${colorClass(own.color)}" data-act="open-line-project" data-pid="${esc(own.id)}" title="Open ${esc(projectTitle(own))}">${esc(projectTitle(own))}</button>${relink}`;
     if (readOnly || (l.level && parent)) return '';
-    return '<button type="button" class="link link-btn" data-act="link-line" title="Link to a project (⌘L)">Link</button>';
+    return `<button type="button" class="link link-btn" data-act="link-line" title="Link to a project (${MOD}L)">Link</button>`;
   }
 
   // A to-do planned for today shows up in the day under its project, and checking either one checks both.
@@ -1906,7 +2082,8 @@
     if (!p) ui.project = null;
     $('#projList').hidden = !!p;
     $('#projSheet').hidden = !p;
-    if (p) renderSheet(p); else renderProjectList();
+    // Only the board is wide; a project's sheet keeps the reading width.
+    if (p) { document.body.classList.remove('wide'); renderSheet(p); } else renderProjectList();
   }
   function projectRow(p) {
     const t = today();
@@ -1925,7 +2102,7 @@
       `<button type="button" class="prow${on ? ' picked' : ''}${colorClass(p.color)}" data-act="${sel ? 'select-project' : 'open-project'}" data-pid="${esc(p.id)}"${sel ? ` role="checkbox" aria-checked="${on}"` : ''}>` +
       (sel ? `<span class="chk" aria-hidden="true"${on ? ' aria-pressed="true"' : ''}></span>` : '') +
       `<span class="pnum">${p.num}</span>` +
-      `<span class="pmain"><span class="pname">${esc(p.name.trim() || 'Untitled project')}</span>` +
+      `<span class="pmain"><span class="pname">${esc(p.name.trim() || 'Untitled project')}${p.archived ? '' : `<span class="stage-tag">${esc(stageName(p.stage))}</span>`}</span>` +
       meta.map(m => `<span class="pmeta">${m}</span>`).join('') + '</span>' +
       `<span class="pside">${n ? `<span class="note">${n} to ${n === 1 ? 'do' : 'dos'}</span>` : ''}${p.archived ? '' : dueHtml(due)}</span></button></div>`;
   }
@@ -1945,6 +2122,8 @@
       : '<h1>Projects</h1>' +
         (D.projects.length ? `<div class="seg" role="group" aria-label="Show as">${['list', 'board'].map(v =>
           `<button type="button" data-act="project-view" data-view="${v}" aria-pressed="${projectView() === v}">${icon(v === 'list' ? 'list' : 'kanban')}${v === 'list' ? 'List' : 'Board'}</button>`).join('')}</div>` : '') +
+        (D.projects.length && projectView() === 'board' ? `<div class="seg group-by" role="group" aria-label="Group by"><span class="seg-label">Group by</span>${['stage', 'deadline'].map(g =>
+          `<button type="button" data-act="board-group" data-group="${g}" aria-pressed="${boardGroup() === g}">${g === 'stage' ? 'Stage' : 'Deadline'}</button>`).join('')}</div>` : '') +
         (D.projects.length && projectView() === 'list' ? `<button type="button" class="btn ghost" data-act="select-start"${readOnly ? ' disabled' : ''}>${icon('square-check-big')}Select</button>` : '') +
         `<button type="button" class="btn ghost" data-act="md-open"${readOnly ? ' disabled' : ''} title="Import project notes saved as Markdown, for example from Notes">${icon('import')}Import</button>` +
         `<button type="button" class="btn" data-act="project-new"${readOnly ? ' disabled' : ''}>${icon('plus')}New project</button>`;
@@ -1960,21 +2139,26 @@
     if (archived.length) h += `<details class="archived"${ui.selecting || ui.showArchived ? ' open' : ''}><summary>Done (${archived.length})</summary><div class="plist">${archived.map(projectRow).join('')}</div></details>`;
     $('#projItems').innerHTML = h;
   }
-  /* ---------- the project board: columns by deadline ---------- */
+  /* ---------- the project board: columns by stage or by deadline ---------- */
   const projectView = () => (D.settings.projectView === 'board' ? 'board' : 'list');
+  const boardGroup = () => (D.settings.boardGroup === 'stage' ? 'stage' : 'deadline');
+  const stageById = id => D.settings.stages.find(x => x.id === id) || null;
+  const stageName = id => { const x = stageById(id) || D.settings.stages[0]; return x ? x.name.trim() || 'Untitled stage' : ''; };
+  // The card of the project you last opened stays marked when you come back to the board.
   function boardCard(p) {
     const t = today();
     const due = C.dueLabel(p.fields.deadline, t);
     const who = C.firstLine(p.fields.spoc);
     const next = C.nextPhase(p);
     const n = openTodos(p);
-    return `<button type="button" class="card${colorClass(p.color)}" data-act="open-project" data-pid="${esc(p.id)}" data-card="${esc(p.id)}">` +
-      `<span class="card-name"><span class="pnum">${p.num}</span> ${esc(p.name.trim() || 'Untitled project')}</span>` +
+    return `<button type="button" class="card${colorClass(p.color)}${ui.lastCard === p.id ? ' current' : ''}" data-act="open-project" data-pid="${esc(p.id)}" data-card="${esc(p.id)}">` +
+      `<span class="card-name"><span class="cdot" aria-hidden="true"></span><span class="pnum">${p.num}</span> ${esc(p.name.trim() || 'Untitled project')}</span>` +
       (who ? `<span class="card-meta">${esc(who)}</span>` : '') +
       (next ? `<span class="card-meta">Next: ${esc(next.text)}</span>` : '') +
       `<span class="card-foot">${dueHtml(due)}${n ? `<span class="note">${n} to ${n === 1 ? 'do' : 'dos'}</span>` : ''}</span></button>`;
   }
   function renderBoard() {
+    if (boardGroup() === 'stage') return renderStageBoard();
     const t = today();
     const ranges = C.bucketRanges(t);
     const open = activeProjects();
@@ -1993,6 +2177,98 @@
       `<div class="col-cards">${c.items.map(boardCard).join('') || '<p class="col-empty">No projects</p>'}</div></section>`).join('')}</div>` +
       (readOnly ? '' : '<p class="hint list-hint">Drag a card to another column to change its deadline: the Friday of the week, the last working day of the month, a date you choose for Later, or none.</p>');
   }
+  // Columns of your own: drag a card to change its stage, drag a column by its dots to reorder the stages.
+  function renderStageBoard() {
+    const open = activeProjects();
+    const ro = readOnly ? ' disabled' : '';
+    const cols = D.settings.stages.map(st => {
+      const items = open.filter(p => C.stageOf(p, D.settings.stages) === st.id);
+      const name = st.name.trim() || 'Untitled stage';
+      const title = ui.renameStage === st.id && !readOnly
+        ? `<input class="stage-name" data-stage-name="${esc(st.id)}" value="${esc(st.name)}" aria-label="Name of the stage" placeholder="Stage name" ${INPUT_ATTRS}>`
+        : `<h2>${esc(name)}</h2><span class="note">${items.length || ''}</span>`;
+      return `<section class="col stage" data-col="stage:${esc(st.id)}" data-stage-id="${esc(st.id)}" aria-label="${esc(name)}">` +
+        `<header>${readOnly ? '' : `<button type="button" class="grip" data-grip aria-label="Move the stage ${esc(name)}" title="Drag to reorder the stages, or use the arrow keys"></button>`}${title}` +
+        (readOnly ? '' : `<button type="button" class="icon col-menu" data-act="stage-menu" data-sid="${esc(st.id)}" aria-haspopup="menu" aria-label="Stage options for ${esc(name)}" title="Rename or delete">${icon('ellipsis')}</button>`) +
+        `</header><div class="col-cards">${items.map(boardCard).join('') || '<p class="col-empty">No projects</p>'}</div></section>`;
+    }).join('');
+    return `<div class="board" id="board">${cols}` +
+      (readOnly ? '' : `<button type="button" class="col add-stage" data-act="stage-add"${ro}>${icon('plus')}Add stage</button>`) + '</div>' +
+      (readOnly ? '' : '<p class="hint list-hint">Drag a card to another column to change its stage. Drag a column by its dots to reorder the stages; ⋯ renames or deletes one.</p>');
+  }
+  function setStage(p, sid) {
+    if (readOnly || C.stageOf(p, D.settings.stages) === sid || !stageById(sid)) return;
+    p.stage = sid;
+    changed();
+    renderProjects();
+    toast(`${projectTitle(p)} is now in ${stageName(sid)}`, [{ label: 'Undo', run: () => undoStep(false) }]);
+  }
+  function addStage() {
+    if (readOnly) return;
+    const st = { id: uid(), name: '' };
+    D.settings.stages.push(st);
+    ui.renameStage = st.id;
+    changed();
+    renderProjectList();
+    const el = $(`[data-stage-name="${CSS.escape(st.id)}"]`);
+    if (el) el.focus();
+  }
+  function renameStageDone(el, keep) {
+    const st = stageById(el.dataset.stageName);
+    ui.renameStage = null;
+    if (st && !keep) { el.value = st.name; }
+    if (st && !st.name.trim()) { st.name = 'New stage'; changed(); }
+    renderProjectList();
+  }
+  // Deleting a stage never deletes a project: its projects move to the stage you choose.
+  const stageDlg = { sid: null };
+  async function deleteStage(sid) {
+    const st = stageById(sid);
+    if (!st || readOnly) return;
+    if (D.settings.stages.length < 2) { toast('The board needs at least one stage'); return; }
+    const inIt = D.projects.filter(p => C.stageOf(p, D.settings.stages) === sid);
+    if (!inIt.length) {
+      D.settings.stages = D.settings.stages.filter(x => x.id !== sid);
+      changed();
+      renderProjectList();
+      toast(`Deleted the stage ${st.name.trim() || 'Untitled stage'}`, [{ label: 'Undo', run: () => undoStep(false) }]);
+      return;
+    }
+    stageDlg.sid = sid;
+    $('#sd-title').textContent = `Delete the stage ${st.name.trim() || 'Untitled stage'}?`;
+    $('#sdBody').textContent = `${inIt.length === 1 ? 'Its project moves' : `Its ${inIt.length} projects move`} to the stage you choose. No project is deleted.`;
+    $('#sdTo').innerHTML = D.settings.stages.filter(x => x.id !== sid).map(x => `<option value="${esc(x.id)}">${esc(x.name.trim() || 'Untitled stage')}</option>`).join('');
+    $('#stageDlg').showModal();
+  }
+  function applyDeleteStage() {
+    const sid = stageDlg.sid, to = $('#sdTo').value;
+    if (!stageById(sid) || !stageById(to) || sid === to) return;
+    const name = stageName(sid);
+    for (const p of D.projects) if (C.stageOf(p, D.settings.stages) === sid) p.stage = to;
+    D.settings.stages = D.settings.stages.filter(x => x.id !== sid);
+    $('#stageDlg').close();
+    changed();
+    renderProjectList();
+    toast(`Deleted the stage ${name}; its projects are in ${stageName(to)}`, [{ label: 'Undo', run: () => undoStep(false) }]);
+  }
+  function moveStage(id, toId, after) {
+    if (readOnly || !C.moveById(D.settings.stages, id, toId, after)) return;
+    changed();
+    renderProjectList();
+  }
+  // The ⋯ on a column: a small menu with Rename and Delete.
+  function openStageMenu(btn) {
+    const m = $('#stageMenu');
+    if (!m.hidden && m.dataset.sid === btn.dataset.sid) { closeStageMenu(); return; }
+    m.dataset.sid = btn.dataset.sid;
+    m.hidden = false;
+    const r = btn.getBoundingClientRect();
+    m.style.top = `${r.bottom + 4}px`;
+    m.style.left = `${Math.max(8, Math.min(r.right - m.offsetWidth, window.innerWidth - m.offsetWidth - 8))}px`;
+    m.querySelector('button').focus();
+  }
+  function closeStageMenu() { $('#stageMenu').hidden = true; }
+
   // Setting a deadline from the board, with an undo in the message.
   const dateDlg = { pid: null };
   function setDeadline(p, date, how) {
@@ -2017,6 +2293,7 @@
   $('#ddDate').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); actions['date-apply'](); } });
   function dropCard(pid, col) {
     const p = proj(pid);
+    if (p && col.startsWith('stage:')) { setStage(p, col.slice(6)); return; }
     if (!p || readOnly || col === 'overdue' || C.deadlineBucket(p.fields.deadline, today()) === col) return;
     if (col === 'none') { setDeadline(p, '', 'drop'); return; }
     if (col === 'later') { askDeadline(p, C.bucketRanges(today()).later[0]); return; }
@@ -2056,7 +2333,8 @@
       clear();
       card.classList.remove('dragging');
       document.body.classList.remove('sorting');
-      if (moved) swallow = true;
+      // The click that ends a drag isn't an "open the project". Some engines send none, so don't wait for the next one.
+      if (moved) { swallow = true; setTimeout(() => { swallow = false; }, 0); }
       if (apply && moved && to) dropCard(card.dataset.card, to);
     };
     box.addEventListener('pointerup', () => end(true));
@@ -2079,6 +2357,34 @@
     }
   });
 
+  sortable($('#projItems'), {
+    item: '[data-stage-id]', axis: 'x',
+    accept: (a, t) => t.matches('[data-stage-id]'),
+    drop: (a, t, where) => { moveStage(a.dataset.stageId, t.dataset.stageId, where === 'after'); refocusStageGrip(a.dataset.stageId); },
+    step: (el, dir) => {
+      const st = D.settings.stages;
+      const i = st.findIndex(x => x.id === el.dataset.stageId);
+      if (!st[i + dir]) return;
+      moveStage(el.dataset.stageId, st[i + dir].id, dir > 0);
+      refocusStageGrip(el.dataset.stageId);
+    }
+  });
+  function refocusStageGrip(id) {
+    const g = $(`[data-stage-id="${CSS.escape(id)}"] [data-grip]`);
+    if (g) g.focus({ preventScroll: true });
+  }
+  $('#projItems').addEventListener('input', e => {
+    const st = e.target.dataset && e.target.dataset.stageName && stageById(e.target.dataset.stageName);
+    if (!st || readOnly) return;
+    st.name = e.target.value;
+    changed();
+  });
+  $('#projItems').addEventListener('keydown', e => {
+    if (!e.target.dataset || !e.target.dataset.stageName) return;
+    if (e.key === 'Enter' || e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); e.target.blur(); }
+  });
+  $('#projItems').addEventListener('focusout', e => { if (e.target.dataset && e.target.dataset.stageName) renameStageDone(e.target, true); });
+
   function newProject(base) {
     const p = base || {
       id: uid(), num: C.nextNumber(D.projects), name: '', archived: false, lang: D.settings.me.lang,
@@ -2086,6 +2392,9 @@
     };
     if (!p.copy) p.copy = normalizeCopy(null);
     if (!COLORS[p.color] || base) p.color = freeColor(D.projects, p);
+    // New projects start in the first stage, and with no emails (a duplicate doesn't copy them).
+    p.stage = D.settings.stages[0] ? D.settings.stages[0].id : '';
+    p.emails = [];
     const firstArchived = D.projects.findIndex(x => x.archived);
     D.projects.splice(firstArchived < 0 ? D.projects.length : firstArchived, 0, p);
     C.renumberProjects(D.projects);
@@ -2146,14 +2455,20 @@
     num.title = p.archived ? 'Done projects keep their last number' : 'Place in the project list: type another number to move it there';
     $('#archBtn').textContent = p.archived ? 'Reopen' : 'Mark as done';
     for (const b of document.querySelectorAll('#projSheet .crumbs .link')) b.disabled = !!readOnly && b.dataset.act !== 'project-mail';
-    const tab = ui.sheetTab;
-    for (const t of ['project', 'copy']) $('#st-' + t).setAttribute('aria-selected', String(tab === t));
+    const tab = ['project', 'copy', 'emails'].includes(ui.sheetTab) ? ui.sheetTab : 'project';
+    for (const t of ['project', 'copy', 'emails']) $('#st-' + t).setAttribute('aria-selected', String(tab === t));
+    const toSend = p.emails.filter(e => !e.sent).length;
+    $('#st-emails').textContent = toSend ? `Emails (${toSend})` : 'Emails';
     $('#sheetProject').hidden = tab !== 'project';
     $('#sheetCopy').hidden = tab !== 'copy';
+    $('#sheetEmails').hidden = tab !== 'emails';
     if (tab === 'copy') { renderSheetSub(); renderCopy(p); return; }
+    if (tab === 'emails') { renderSheetSub(); renderProjectEmails(p); return; }
     projTodosOL.render();
     renderSchedule(p);
-    $('#pFields').innerHTML = C.PROJECT_FIELDS.map(f => {
+    $('#pFields').innerHTML = `<div class="pf"><label for="pf-stage">Stage</label><div class="pv"><select id="pf-stage" data-pstage${readOnly ? ' disabled' : ''}>` +
+      D.settings.stages.map(x => `<option value="${esc(x.id)}"${C.stageOf(p, D.settings.stages) === x.id ? ' selected' : ''}>${esc(x.name.trim() || 'Untitled stage')}</option>`).join('') +
+      '</select></div></div>' + C.PROJECT_FIELDS.map(f => {
       const v = p.fields[f.key] || '';
       const id = `pf-${f.key}`;
       const common = `id="${id}" data-pfield="${f.key}" ${INPUT_ATTRS}${readOnly ? ' readonly' : ''}`;
@@ -2163,7 +2478,8 @@
       else ctl = `<input ${common} value="${esc(v)}" placeholder="${esc(f.hint || '')}">`;
       const extra = f.long || f.type === 'date' ? '' :
         `<button type="button" class="link open" data-act="open-link" data-key="${f.key}"${C.linkOf(v) ? '' : ' hidden'}>Open</button>`;
-      return `<div class="pf${f.long ? ' long' : ''}"><label for="${id}">${esc(f.label)}</label><div class="pv">${ctl}${extra}</div></div>`;
+      const links = f.key === 'competitors' ? `<div class="plinks" id="pLinks-${f.key}">${lineLinks(v)}</div>` : '';
+      return `<div class="pf${f.long ? ' long' : ''}"><label for="${id}">${esc(f.label)}</label><div class="pv${links ? ' stacked' : ''}">${ctl}${extra}${links}</div></div>`;
     }).join('') +
       `<div class="pf"><label for="pf-lang">Email language</label><div class="pv"><select id="pf-lang" data-plang${readOnly ? ' disabled' : ''}>` +
       C.LANGS.map(l => `<option value="${l}"${p.lang === l ? ' selected' : ''}>${esc(C.langName(l))}</option>`).join('') + '</select></div></div>';
@@ -2171,10 +2487,22 @@
     renderSheetSub();
     focusDateEdit();
   }
+  // Websites in a list of lines (one competitor per line), as buttons that open them.
+  function lineLinks(v) {
+    return String(v || '').split('\n').map(l => {
+      const words = l.trim().split(/\s+/);
+      const url = words.map(w => C.linkOf(w.replace(/^[(<]+|[)>.,;]+$/g, ''))).find(Boolean);
+      if (!url) return '';
+      const host = url.replace(/^https?:\/\//i, '').replace(/^www\./i, '').replace(/\/$/, '');
+      return `<button type="button" class="link chip-link" data-act="open-url" data-url="${esc(url)}" title="Open ${esc(url)}">${icon('external-link')}${esc(host.length > 40 ? `${host.slice(0, 40)}…` : host)}</button>`;
+    }).join('');
+  }
+  // Phases move like the lines of the plan: by their dots, or with Option and the arrows in the name.
   function renderSchedule(p) {
     const ro = readOnly ? ' disabled' : '';
     $('#pSchedule').innerHTML = (p.schedule || []).map((x, k) =>
-      `<div class="phase${x.done ? ' done' : ''}" data-phase="${esc(x.id)}">` +
+      `<div class="phase${x.done ? ' done' : ''}" data-phase="${esc(x.id)}" data-sort-id="${esc(x.id)}" data-sort-kind="phase">` +
+      (readOnly ? '<span class="grip-space"></span>' : `<button type="button" class="grip" data-grip aria-label="Move phase ${k + 1}" title="Drag to reorder, or use the arrow keys"></button>`) +
       `<span class="pstep">${k + 1}</span>` +
       `<button type="button" class="chk" data-act="phase-toggle" aria-pressed="${x.done}" aria-label="${x.done ? 'Mark not done' : 'Mark done'}"${ro}></button>` +
       `<input class="txt" data-phase-text value="${esc(x.text)}" aria-label="Phase ${k + 1}" placeholder="Phase name" ${INPUT_ATTRS}${readOnly ? ' readonly' : ''}>` +
@@ -2182,6 +2510,26 @@
       `<button type="button" class="link remove" data-act="phase-remove" title="Remove this phase"${ro}>Remove</button></div>`
     ).join('') + (readOnly ? '' : '<button type="button" class="link add-phase" data-act="phase-add">Add a phase</button>');
   }
+  function movePhase(p, id, toId, after, focusText) {
+    if (readOnly || !C.moveById(p.schedule, id, toId, after)) return;
+    changed();
+    renderSchedule(p);
+    renderSheetSub();
+    const row = $(`.phase[data-phase="${CSS.escape(id)}"]`);
+    if (!row) return;
+    if (focusText) { const t = row.querySelector('input.txt'); t.focus(); t.setSelectionRange(focusText.pos, focusText.pos); }
+    else refocusGrip($('#pSchedule'), id);
+  }
+  sortable($('#pSchedule'), {
+    accept: (a, t) => t.dataset.sortKind === 'phase',
+    drop: (a, t, where) => { const p = proj(ui.project); if (p) movePhase(p, a.dataset.sortId, t.dataset.sortId, where === 'after'); },
+    step: (el, dir) => {
+      const p = proj(ui.project);
+      if (!p) return;
+      const i = p.schedule.findIndex(x => x.id === el.dataset.sortId);
+      if (p.schedule[i + dir]) movePhase(p, el.dataset.sortId, p.schedule[i + dir].id, dir > 0);
+    }
+  });
   function focusDateEdit() {
     if (!ui.dateEdit) return;
     const el = $(`#projSheet input[data-date="${CSS.escape(ui.dateEdit)}"]`);
@@ -2218,6 +2566,8 @@
     if (el.tagName === 'TEXTAREA') grow(el);
     const open = el.parentElement.querySelector('.open');
     if (open) open.hidden = !C.linkOf(el.value);
+    const links = $(`#pLinks-${k}`);
+    if (links) links.innerHTML = lineLinks(el.value);
   });
   // The number on a sheet is its place in the list: type another one to move the project there.
   $('#pNum').addEventListener('change', e => {
@@ -2233,7 +2583,15 @@
   $('#pNum').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); } });
   $('#pFields').addEventListener('change', e => {
     const p = proj(ui.project);
-    if (!p || readOnly || !e.target.hasAttribute('data-plang')) return;
+    if (!p || readOnly) return;
+    if (e.target.hasAttribute('data-pstage')) {
+      if (!stageById(e.target.value)) return;
+      p.stage = e.target.value;
+      changed();
+      toast(`Now in ${stageName(p.stage)}`);
+      return;
+    }
+    if (!e.target.hasAttribute('data-plang')) return;
     p.lang = okLang(e.target.value);
     changed();
   });
@@ -2249,6 +2607,15 @@
     }, 150);
   });
   $('#view-projects').addEventListener('keydown', e => {
+    if (e.target.hasAttribute('data-phase-text') && e.altKey && !e.metaKey && !e.ctrlKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+      e.preventDefault();
+      const p = proj(ui.project);
+      if (!p || readOnly) return;
+      const id = e.target.closest('.phase').dataset.phase;
+      const i = p.schedule.findIndex(y => y.id === id), dir = e.key === 'ArrowUp' ? -1 : 1;
+      if (p.schedule[i + dir]) movePhase(p, id, p.schedule[i + dir].id, dir > 0, { pos: e.target.selectionStart || 0 });
+      return;
+    }
     if (e.key !== 'Enter' || !e.target.hasAttribute('data-phase-text') || e.isComposing) return;
     e.preventDefault();
     const p = proj(ui.project);
@@ -2517,11 +2884,25 @@
     return line ? `No subject yet: “${line.length > 60 ? `${line.slice(0, 60)}…` : line}”` : 'Nothing written yet';
   }
 
-  /* drafts: what you fill in or change in an email, kept per template and project until you clear it */
-  const draftKey = () => `${ui.mail.tpl}|${ui.mail.project || '-'}`;
+  /* An email for a project is kept with the project, in its Emails tab: to send, then sent. It starts when you
+     first fill in or change something. Without a project, what you fill in is a draft per template, as before. */
+  const draftKey = () => `${ui.mail.tpl}|-`;
   const EMPTY_DRAFT = { to: '', toTouched: false, fields: {}, text: {} };
-  const draft = () => D.drafts[draftKey()] || EMPTY_DRAFT;
+  const emailOf = (pid, eid) => { const p = proj(pid); return p && eid ? p.emails.find(e => e.id === eid) || null : null; };
+  const curEmail = () => emailOf(ui.mail.project, ui.mail.email);
+  const draft = () => curEmail() || (proj(ui.mail.project) ? EMPTY_DRAFT : D.drafts[draftKey()] || EMPTY_DRAFT);
+  // The email you were writing from this template for this project, if there's one still to send.
+  const latestDraft = (p, tid) => (p && tid ? p.emails.filter(e => !e.sent && e.tpl === tid).sort((a, b) => b.at - a.at)[0] || null : null);
   function draftForWrite() {
+    const cur = curEmail();
+    if (cur) { cur.at = Date.now(); return cur; }
+    const p = proj(ui.mail.project), t = tplById(ui.mail.tpl);
+    if (p && t) {
+      const e = normalizeEmail({ id: uid(), tpl: t.id, name: t.name, lang: mailLang(t), created: Date.now() });
+      p.emails.unshift(e);
+      ui.mail.email = e.id;
+      return e;
+    }
     const k = draftKey();
     if (!D.drafts[k]) D.drafts[k] = { at: Date.now(), to: '', toTouched: false, fields: {}, text: {} };
     D.drafts[k].at = Date.now();
@@ -2531,11 +2912,15 @@
   function tidyDrafts() { for (const [k, d] of Object.entries(D.drafts)) if (!draftUsed(d)) delete D.drafts[k]; }
 
   function renderMail() {
+    if (ui.mail.project && !proj(ui.mail.project)) ui.mail.project = '';
+    if (ui.mail.email && !curEmail()) ui.mail.email = null;
     const t = tplById(ui.mail.tpl);
     if (!t) { ui.mail.tpl = null; ui.mail.editing = false; }
-    $('#mailList').hidden = !!t;
-    $('#mailCompose').hidden = !t;
-    if (t) renderCompose(t); else renderTemplateList();
+    const open = !!(t || curEmail());
+    $('#mailList').hidden = open;
+    $('#mailCompose').hidden = !open;
+    renderBackLabels();
+    if (open) renderCompose(t); else renderTemplateList();
   }
 
   // Templates grouped by category, in the order you set by dragging. Uncategorised ones come first.
@@ -2552,7 +2937,17 @@
       `<span class="pmeta">${esc(tplSummary(t))}</span></span>` +
       `<span class="pside">${C.LANGS.map(l => `<span class="lang${langs.includes(l) ? '' : ' off'}" title="${langs.includes(l) ? '' : 'Not written in '}${LANG[l]}">${l.toUpperCase()}</span>`).join('')}</span></button></div>`;
   }
+  function renderMailFor() {
+    const p = proj(ui.mail.project);
+    const el = $('#mailFor');
+    el.hidden = !p;
+    if (!p) return;
+    el.innerHTML = `<span>For ${esc(projectTitle(p))}: choose a template, or write a blank email. It’s kept in the project’s emails.</span>` +
+      `<button type="button" class="btn ghost small" data-act="email-blank"${readOnly ? ' disabled' : ''}>${icon('mail-plus')}Blank email</button>` +
+      '<button type="button" class="link" data-act="mail-for-clear" title="Write without a project">No project</button>';
+  }
   function renderTemplateList() {
+    renderMailFor();
     $('[data-act="tpl-new"]').disabled = !!readOnly;
     $('[data-act="cat-new"]').disabled = !!readOnly;
     $('[data-act="cat-new"]').hidden = !D.templates.length && !D.templateCats.length;
@@ -2755,11 +3150,24 @@
     m.tpl = id; m.editing = false; m.lang = null;
     if (projectId !== undefined) m.project = projectId;
     if (m.project && !proj(m.project)) m.project = '';
+    const d = latestDraft(proj(m.project), id);
+    m.email = d ? d.id : null;
+    if (d) m.lang = d.lang;
     renderMail();
     window.scrollTo(0, 0);
   }
+  // An email of a project's, from its Emails tab: to keep writing it, or to see it as it was sent.
+  function openEmail(pid, eid) {
+    const e = emailOf(pid, eid);
+    if (!e) return;
+    const m = ui.mail;
+    m.project = pid; m.email = eid; m.tpl = tplById(e.tpl) ? e.tpl : null; m.editing = false; m.lang = e.lang;
+    setView('mail');
+  }
   function mailLang(t) {
-    const m = ui.mail, langs = tplLangs(t), p = proj(m.project);
+    const m = ui.mail, p = proj(m.project);
+    if (!t) { const e = curEmail(); return e ? e.lang : (m.lang || D.settings.me.lang); }
+    const langs = tplLangs(t);
     if (m.lang && (langs.includes(m.lang) || m.editing)) return m.lang;
     const want = (p && p.lang) || D.settings.me.lang;
     m.lang = langs.includes(want) || !langs.length ? want : langs[0];
@@ -2791,9 +3199,13 @@
   function renderCompose(t) {
     const m = ui.mail;
     const btn = $('#tplEditBtn');
+    const em = curEmail();
     btn.textContent = m.editing ? 'Done editing' : 'Edit template';
     btn.disabled = !!readOnly;
-    if (m.editing) { renderEditor(t); return; }
+    btn.hidden = !t || !!(em && em.sent);
+    if (m.editing && t) { renderEditor(t); return; }
+    if (em && em.sent) { renderSent(em); return; }
+    if (!t) { renderOwnEmail(em); return; }
     const langs = tplLangs(t);
     const box = $('#composeBody');
     if (!langs.length) {
@@ -2815,7 +3227,7 @@
     let h =
       `<h1 class="ctitle">${esc(t.name.trim() || 'Untitled template')}</h1>` +
       '<div class="cgrid">' +
-      `<label class="ef">Project<select data-mail="project"><option value="">No project</option>${projOptions}</select></label>` +
+      `<label class="ef">Project<select data-mail="project"${em ? ' disabled title="This email is kept with its project. To write it for another project, choose Duplicate."' : ''}><option value="">No project</option>${projOptions}</select></label>` +
       `<div class="ef"><span>Language</span>${langSeg(lang, langs, false)}</div>` +
       `<label class="ef wide">To<input data-mail="to" type="email" value="${esc(to)}" placeholder="name@company.com" ${INPUT_ATTRS}${readOnly ? ' readonly' : ''}></label>` +
       '</div>';
@@ -2837,31 +3249,82 @@
       h += '<div class="preview" aria-live="polite"><p class="psubj" id="pvSubject"></p><div class="pbody" id="pvBody"></div></div>';
     }
     const raw = own ? own.body : c.body;
-    h += `<div class="actions"><button type="button" class="btn" data-act="mail-copy" data-what="body">${icon('copy')}Copy email</button>` +
-      '<button type="button" class="btn ghost" data-act="mail-copy" data-what="subject">Copy subject</button>' +
-      `<button type="button" class="btn ghost" data-act="mail-open">${icon('send')}Open in mail app</button>` +
-      `<button type="button" class="btn ghost" data-act="mail-review" title="Opens ${esc(assistantName())} with a request to check the language">${icon('sparkles')}Review with ${esc(assistantName())}</button>` +
-      '<span class="missing" id="mailMissing"></span></div>' +
+    h += mailActions(!!p) +
       '<div class="draft-bar">' +
       (own ? `<button type="button" class="link" data-act="mail-unedit"${readOnly ? ' disabled' : ''}>Back to the template’s text</button>`
         : `<button type="button" class="link" data-act="mail-edittext"${readOnly ? ' disabled' : ''}>Change the text of this email</button>`) +
       `<span class="note" id="draftNote"></span>` +
-      `<button type="button" class="link" data-act="mail-clear" id="draftClear"${readOnly ? ' disabled' : ''}>Clear</button></div>` +
+      `<button type="button" class="link${p ? ' danger' : ''}" data-act="mail-clear" id="draftClear"${readOnly ? ' disabled' : ''}>${p ? 'Delete email' : 'Clear'}</button></div>` +
       (hasLinks(raw) ? '<p class="hint">Copy email keeps the links clickable when you paste. Open in mail app writes them as text with the address in brackets.</p>' : '');
     box.innerHTML = h;
     for (const ta of box.querySelectorAll('textarea')) grow(ta);
     renderPreview(t);
   }
-  function renderDraftNote() {
-    const used = draftUsed(D.drafts[draftKey()]);
+  function mailActions(forProject) {
+    return `<div class="actions"><button type="button" class="btn" data-act="mail-copy" data-what="body">${icon('copy')}Copy email</button>` +
+      '<button type="button" class="btn ghost" data-act="mail-copy" data-what="subject">Copy subject</button>' +
+      `<button type="button" class="btn ghost" data-act="mail-open">${icon('send')}Open in mail app</button>` +
+      `<button type="button" class="btn ghost" data-act="mail-review" title="Opens ${esc(assistantName())} with a request to check the language">${icon('sparkles')}Review with ${esc(assistantName())}</button>` +
+      (forProject ? `<button type="button" class="btn ghost" data-act="mail-sent"${readOnly ? ' disabled' : ''} title="Keep it in the project’s emails as sent, as it is now">${icon('mail-check')}Mark as sent</button>` : '') +
+      '<span class="missing" id="mailMissing"></span></div>';
+  }
+  // A blank email, or one whose template was deleted: its own subject and text, kept with the project.
+  function renderOwnEmail(em) {
+    const box = $('#composeBody');
     const p = proj(ui.mail.project);
-    $('#draftNote').textContent = used ? `Kept for ${p ? p.name.trim() || 'this project' : 'when there’s no project'}` : '';
+    if (!em || !p) { box.innerHTML = ''; return; }
+    const lang = em.lang;
+    const own = em.text[lang] || { subject: '', body: '' };
+    const ro = readOnly ? ' readonly' : '';
+    const to = em.toTouched ? em.to : C.autoValues(p, D.settings.me, lang, today()).spoc_email || '';
+    box.innerHTML =
+      `<h1 class="ctitle">${esc(em.name.trim() || (em.tpl ? 'Email' : 'Blank email'))}</h1>` +
+      `<p class="hint">For ${esc(projectTitle(p))}${em.tpl ? '. Its template was deleted, so this email keeps its own text.' : '.'}</p>` +
+      '<div class="cgrid">' +
+      `<label class="ef wide">To<input data-mail="to" type="email" value="${esc(to)}" placeholder="name@company.com" ${INPUT_ATTRS}${ro}></label></div>` +
+      `<label class="ef wide">Subject<input data-mtext="subject" value="${esc(own.subject)}" lang="${lang}" ${PROSE_ATTRS}${ro}></label>` +
+      `<label class="ef wide">Email<textarea data-mtext="body" rows="10" lang="${lang}" ${PROSE_ATTRS}${ro}>${esc(own.body)}</textarea></label>` +
+      `<div class="chips"><button type="button" class="chip" data-act="link-open"${readOnly ? ' disabled' : ''} title="Add a link (${MOD}K)">${icon('link')}Link…</button>` +
+      '<span class="hint">Select some text first to turn it into a link.</span></div>' +
+      mailActions(true) +
+      `<div class="draft-bar"><span class="note" id="draftNote"></span><button type="button" class="link danger" data-act="mail-clear" id="draftClear"${readOnly ? ' disabled' : ''}>Delete email</button></div>`;
+    for (const ta of box.querySelectorAll('textarea')) grow(ta);
+    renderPreview(null);
+  }
+  // An email marked as sent stays as it went. Duplicate starts a new one from it.
+  function renderSent(em) {
+    const p = proj(ui.mail.project);
+    const x = em.sent;
+    const tname = (tplById(em.tpl) || {}).name || em.name;
+    const when = new Date(x.at);
+    const meta = [`Sent ${C.fmtLong(C.ymd(when), C.ymd(when).slice(0, 4) !== today().slice(0, 4))}`, x.to && `to ${x.to}`].filter(Boolean).join(' ');
+    const ro = readOnly ? ' disabled' : '';
+    $('#composeBody').innerHTML =
+      `<h1 class="ctitle">${esc(x.subject || 'No subject')}</h1>` +
+      `<p class="sent-meta">${icon('mail-check')}<span>${esc(meta)}</span><span class="note">${esc([p && projectTitle(p), tname ? `from ${tname}` : 'blank email', LANG[em.lang]].filter(Boolean).join(', '))}</span></p>` +
+      `<div class="preview sent"><p class="psubj">${esc(x.subject || 'No subject')}</p><div class="pbody">${richHtml(x.raw, {})}</div></div>` +
+      `<div class="actions"><button type="button" class="btn ghost" data-act="mail-copy" data-what="body">${icon('copy')}Copy email</button>` +
+      '<button type="button" class="btn ghost" data-act="mail-copy" data-what="subject">Copy subject</button>' +
+      `<button type="button" class="btn" data-act="email-duplicate"${ro}>${icon('files')}Duplicate</button><span class="grow"></span>` +
+      `<button type="button" class="link" data-act="email-unsend"${ro}>Mark as not sent</button>` +
+      `<button type="button" class="link danger" data-act="mail-clear"${ro}>Delete email</button></div>`;
+  }
+  function renderDraftNote() {
+    const p = proj(ui.mail.project);
+    const em = curEmail();
+    if (p) {
+      $('#draftNote').textContent = em ? `In the emails of ${projectTitle(p)}, to send` : `Kept in the emails of ${projectTitle(p)} once you fill in or change something`;
+      $('#draftClear').hidden = !em;
+      return;
+    }
+    const used = draftUsed(D.drafts[draftKey()]);
+    $('#draftNote').textContent = used ? 'Kept for when there’s no project' : '';
     $('#draftClear').hidden = !used;
   }
   function renderPreview(t) {
     const own = draft().text[mailLang(t)];
     const e = currentEmail();
-    if (!own) {
+    if (!own && t) {
       const c = t[mailLang(t)], v = mailValues(t);
       $('#pvSubject').innerHTML = richHtml(c.subject, v, true);
       $('#pvBody').innerHTML = richHtml(c.body, v);
@@ -2925,6 +3388,22 @@
     }
     if (el.dataset.mail === 'to') { const d = draftForWrite(); d.to = el.value; d.toTouched = true; changed(); renderDraftNote(); }
   });
+  // A blank email has no template: its text is edited here.
+  $('#view-mail').addEventListener('input', e => {
+    if (tplById(ui.mail.tpl) || readOnly) return;
+    const em = curEmail();
+    const el = e.target;
+    if (!em || em.sent) return;
+    em.at = Date.now();
+    if (el.dataset.mtext) {
+      const own = em.text[em.lang] || (em.text[em.lang] = { subject: '', body: '' });
+      own[el.dataset.mtext] = el.value;
+      if (el.tagName === 'TEXTAREA') grow(el);
+      changed();
+      return;
+    }
+    if (el.dataset.mail === 'to') { em.to = el.value; em.toTouched = true; changed(); }
+  });
   $('#view-mail').addEventListener('change', e => {
     const t = tplById(ui.mail.tpl);
     if (e.target.hasAttribute('data-tpl-cat')) {
@@ -2937,6 +3416,9 @@
     tidyDrafts();
     ui.mail.project = e.target.value;
     ui.mail.lang = null;
+    const d = latestDraft(proj(ui.mail.project), ui.mail.tpl);
+    ui.mail.email = d ? d.id : null;
+    if (d) ui.mail.lang = d.lang;
     renderMail();
   });
   $('#view-mail').addEventListener('keydown', e => {
@@ -3005,18 +3487,96 @@
 
   // The email as it will be sent: from your own changes when you made some, otherwise from the template.
   function currentEmail() {
+    const em = curEmail();
+    if (em && em.sent) return { subject: em.sent.subject, body: em.sent.body, raw: em.sent.raw, blanks: 0 };
     const t = tplById(ui.mail.tpl);
     const lang = mailLang(t);
     const own = draft().text[lang];
+    if (!own && !t) return { subject: '', body: '', raw: '', blanks: 0 };
     const c = own || t[lang], v = mailValues(t);
     const subject = own ? own.subject : C.fill(c.subject, v);
     const body = own ? own.body : C.fill(c.body, v);
     return { subject: C.plainMail(subject), body: C.plainMail(body), raw: body, blanks: C.placeholders(subject + '\n' + body).length };
   }
   function mailTo() {
+    const em = curEmail();
+    if (em && em.sent) return em.sent.to;
     const t = tplById(ui.mail.tpl);
     const d = draft();
     return d.toTouched ? d.to : C.autoValues(proj(ui.mail.project), D.settings.me, mailLang(t), today()).spoc_email || '';
+  }
+  // Marking as sent keeps the email as it is now, with the date. Nothing is sent by the app.
+  function markSent() {
+    const p = proj(ui.mail.project);
+    if (!p || readOnly) return;
+    const before = curEmail();
+    if (before && before.sent) return;
+    const e = currentEmail();
+    const to = mailTo().trim();
+    const em = draftForWrite();
+    if (!em || em.sent) return;
+    em.lang = mailLang(tplById(ui.mail.tpl));
+    em.sent = { at: Date.now(), to, subject: e.subject, body: e.body, raw: e.raw };
+    changed();
+    renderMail();
+    toast(`Marked as sent, in the emails of ${projectTitle(p)}`, [{ label: 'Undo', run: () => undoStep(false) }]);
+  }
+  // What the Emails tab shows as an email's subject.
+  function emailSubject(p, e) {
+    if (e.sent) return e.sent.subject;
+    const own = e.text[e.lang];
+    if (own) return C.plainMail(own.subject);
+    const t = tplById(e.tpl);
+    if (!t || !t[e.lang]) return '';
+    const v = C.autoValues(p, D.settings.me, e.lang, today());
+    for (const [k, x] of Object.entries(e.fields)) if (x && x.trim()) v[k] = x;
+    return C.plainMail(C.fill(t[e.lang].subject, v));
+  }
+  function renderProjectEmails(p) {
+    const fmt = at => { const d = C.ymd(new Date(at)); return relative(d) || C.fmtShort(d); };
+    const row = e => {
+      const subject = emailSubject(p, e).trim();
+      const tname = (tplById(e.tpl) || {}).name || e.name;
+      const to = e.sent ? e.sent.to : e.toTouched ? e.to : C.autoValues(p, D.settings.me, e.lang, today()).spoc_email;
+      const meta = [tname ? tname.trim() : 'Blank email', LANG[e.lang], to].filter(Boolean).map(esc).join(', ');
+      return `<button type="button" class="prow email-row${e.sent ? ' sent' : ''}" data-act="email-open" data-eid="${esc(e.id)}">` +
+        `<span class="pmain"><span class="pname">${esc(subject || 'No subject yet')}</span><span class="pmeta">${meta}</span></span>` +
+        `<span class="pside"><span class="note">${e.sent ? `Sent ${esc(fmt(e.sent.at).toLowerCase())}` : `Edited ${esc(fmt(e.at).toLowerCase())}`}</span></span></button>`;
+    };
+    const toSend = p.emails.filter(e => !e.sent).sort((a, b) => b.at - a.at);
+    const sent = p.emails.filter(e => e.sent).sort((a, b) => b.sent.at - a.sent.at);
+    const ro = readOnly ? ' disabled' : '';
+    $('#sheetEmails').innerHTML =
+      `<div class="actions email-new"><button type="button" class="btn" data-act="project-mail"${ro}>${icon('mail')}Write from a template</button>` +
+      `<button type="button" class="btn ghost" data-act="email-blank"${ro}>${icon('mail-plus')}Blank email</button></div>` +
+      (!p.emails.length ? '<p class="empty">Emails you write for this project are kept here: to send while you work on them, then sent once you mark them so. The app doesn’t send them; copy them or open them in your mail app.</p>' :
+        `<section class="block"><div class="block-head"><h2>To send</h2><span class="range">${toSend.length || ''}</span></div>` +
+        (toSend.length ? `<div class="plist">${toSend.map(row).join('')}</div>` : '<p class="note">Nothing waiting to be sent.</p>') + '</section>' +
+        `<section class="block"><div class="block-head"><h2>Sent</h2><span class="range">${sent.length || ''}</span></div>` +
+        (sent.length ? `<div class="plist">${sent.map(row).join('')}</div>` : '<p class="note">Choose Mark as sent on an email once it’s gone, and it moves here, kept as it was.</p>') + '</section>');
+  }
+  function newBlankEmail() {
+    const p = proj(ui.mail.project);
+    if (!p || readOnly) return;
+    const e = normalizeEmail({ id: uid(), tpl: '', name: '', lang: p.lang, text: { [p.lang]: { subject: '', body: '' } }, created: Date.now() });
+    p.emails.unshift(e);
+    changed();
+    ui.mail.email = e.id; ui.mail.tpl = null; ui.mail.editing = false; ui.mail.lang = e.lang;
+    setView('mail');
+    const s = $('[data-mtext="subject"]');
+    if (s) s.focus();
+  }
+  // Before a template goes, emails of projects that still use its text get their own copy of it.
+  function detachEmails(t) {
+    for (const p of D.projects) for (const e of p.emails) {
+      if (e.tpl !== t.id || e.sent) continue;
+      if (!e.text[e.lang] && t[e.lang]) {
+        const v = C.autoValues(p, D.settings.me, e.lang, today());
+        for (const [k, x] of Object.entries(e.fields)) if (x && x.trim()) v[k] = x;
+        e.text[e.lang] = { subject: C.fill(t[e.lang].subject, v), body: C.fill(t[e.lang].body, v) };
+      }
+      if (!e.name) e.name = t.name;
+    }
   }
 
   /* ---------- asking an AI assistant ---------- */
@@ -3032,6 +3592,123 @@
       await copy(prompt, `Couldn’t open ${assistantName()} (${e}). The request is copied instead.`);
     });
   }
+
+  /* ---------- going back to where you were ----------
+     Opening a project, an email or another tab remembers where you were. ‹ (or Esc, ⌘[, the mouse's back button,
+     or a two-finger swipe to the right) goes back there: the same day and view in the plan, the same project tab. */
+  const nav = { stack: [] };
+  function here() {
+    return {
+      view: ui.view, date: ui.date, planView: planMode(),
+      project: ui.view === 'projects' ? ui.project : null, sheetTab: ui.sheetTab,
+      mail: ui.view === 'mail' ? { tpl: ui.mail.tpl, email: ui.mail.email, project: ui.mail.project } : null
+    };
+  }
+  function locKey(l) {
+    if (l.view === 'plan') return `plan|${l.date}|${l.planView}`;
+    if (l.view === 'projects') return `projects|${l.project || ''}`;
+    return `mail|${(l.mail && (l.mail.email || l.mail.tpl)) || ''}`;
+  }
+  function locValid(l) {
+    if (l.view === 'projects' && l.project) return !!proj(l.project);
+    if (l.view === 'mail' && l.mail) {
+      if (l.mail.email) return !!emailOf(l.mail.project, l.mail.email);
+      if (l.mail.tpl) return !!tplById(l.mail.tpl);
+    }
+    return true;
+  }
+  function locLabel(l) {
+    if (l.view === 'plan') return 'Plan';
+    if (l.view === 'projects') { const p = l.project && proj(l.project); return p ? p.name.trim() || `#${p.num}` : 'Projects'; }
+    const e = l.mail && l.mail.email && emailOf(l.mail.project, l.mail.email);
+    if (e) return emailSubject(proj(l.mail.project), e).trim() || 'Email';
+    const t = l.mail && l.mail.tpl && tplById(l.mail.tpl);
+    return t ? t.name.trim() || 'Template' : 'Mail';
+  }
+  // Runs a change of place and remembers the place it left.
+  function go(fn) {
+    const before = here();
+    fn();
+    if (locKey(before) !== locKey(here())) {
+      nav.stack.push(before);
+      if (nav.stack.length > 50) nav.stack.shift();
+    }
+    renderBackLabels();
+  }
+  function backTarget() {
+    for (let i = nav.stack.length - 1; i >= 0; i--) {
+      const l = nav.stack[i];
+      if (locValid(l) && locKey(l) !== locKey(here())) return l;
+    }
+    return null;
+  }
+  function restore(l) {
+    if (ui.view === 'mail') tidyDrafts();
+    // Going back closes the project or the email you leave, so its tab opens on the list next time.
+    if (ui.view === 'mail' && l.view !== 'mail') { ui.mail.tpl = null; ui.mail.email = null; ui.mail.editing = false; }
+    if (ui.view === 'projects' && l.view !== 'projects') ui.project = null;
+    if (l.view === 'plan') {
+      ui.date = l.date;
+      if (planMode() !== l.planView) { D.settings.planView = l.planView; changed({ view: true }); }
+    }
+    if (l.view === 'projects' && l.project && l.project !== ui.project) ui.openPages.clear();
+    if (l.view === 'projects') ui.sheetTab = l.sheetTab || 'project';
+    if (l.view === 'mail') {
+      Object.assign(ui.mail, { tpl: l.mail ? l.mail.tpl : null, email: l.mail ? l.mail.email : null, project: l.mail ? l.mail.project : ui.mail.project, editing: false, lang: null });
+      const e = curEmail();
+      if (e) ui.mail.lang = e.lang;
+    }
+    ui.dateEdit = null;
+    setView(l.view, l.view === 'projects' ? { project: l.project } : {});
+  }
+  // Goes back one place. Returns false when there's nowhere to go back to.
+  function back() {
+    const l = backTarget();
+    if (!l) return false;
+    while (nav.stack.length && nav.stack[nav.stack.length - 1] !== l) nav.stack.pop();
+    nav.stack.pop();
+    restore(l);
+    renderBackLabels();
+    return true;
+  }
+  // The ‹ of a project or an email says where it goes: "Plan", "Projects", "Partena".
+  function renderBackLabels() {
+    const l = backTarget();
+    const sheet = l ? locLabel(l) : 'Projects';
+    const mail = l ? locLabel(l) : 'Mail templates';
+    $('#projBackLabel').textContent = sheet;
+    $('[data-act="projects-back"]').setAttribute('aria-label', `Back to ${sheet}`);
+    $('[data-act="projects-back"]').title = `Back to ${sheet} (Esc)`;
+    $('#mailBackLabel').textContent = mail;
+    $('[data-act="mail-back"]').setAttribute('aria-label', `Back to ${mail}`);
+    $('[data-act="mail-back"]').title = `Back to ${mail} (Esc)`;
+  }
+  function openProject(pid, tab) {
+    if (!proj(pid)) return;
+    go(() => {
+      if (pid !== ui.project) { ui.sheetTab = 'project'; ui.openPages.clear(); }
+      if (tab) ui.sheetTab = tab;
+      ui.lastCard = pid;
+      setView('projects', { project: pid });
+    });
+  }
+  // The mouse's back button, and a two-finger swipe to the right on a trackpad, go back too.
+  document.addEventListener('mouseup', e => { if (e.button === 3 && !document.querySelector('dialog[open]')) { e.preventDefault(); back(); } });
+  (() => {
+    let sum = 0, last = 0, fired = 0;
+    document.addEventListener('wheel', e => {
+      const now = Date.now();
+      if (now - last > 250) sum = 0;
+      last = now;
+      if (e.ctrlKey || Math.abs(e.deltaX) < Math.abs(e.deltaY) * 2 || document.querySelector('dialog[open]') || now - fired < 900) return;
+      // Only where nothing scrolls sideways, so swiping through a wide table stays a scroll.
+      for (let el = e.target; el && el !== document.body; el = el.parentElement) {
+        if (el.scrollWidth > el.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(el).overflowX)) return;
+      }
+      sum += e.deltaX;
+      if (sum < -160) { sum = 0; fired = now; back(); }
+    }, { passive: true });
+  })();
 
   /* ---------- actions ---------- */
   function goToDate(date) {
@@ -3066,25 +3743,6 @@
       $('#dateDlg').close();
       setDeadline(p, v, 'dialog');
     },
-    'timesheet-day': () => {
-      toggleMenu(false);
-      const text = C.timesheetDay(C.timesheetEntries(D.days, [ui.date], projName), ui.date);
-      if (text) copy(text, 'Timesheet for the day copied'); else toast('Nothing checked as done that day, with a duration');
-    },
-    'timesheet-week': () => {
-      toggleMenu(false);
-      const text = C.timesheetWeek(weekEntries(), week());
-      if (text) copy(text, 'Timesheet for the week copied'); else toast('Nothing checked as done this week, with a duration');
-    },
-    'timesheet-csv': async () => {
-      toggleMenu(false);
-      const entries = weekEntries();
-      if (!entries.length) { toast('Nothing checked as done this week, with a duration'); return; }
-      try {
-        const where = await Backend.saveCsv(`Timesheet ${week()}.csv`, C.timesheetCsv(entries));
-        if (where) toast(`Saved to ${where}`);
-      } catch (e) { toast(String((e && e.message) || e)); }
-    },
     today: () => goToDate(today()),
     carry: el => {
       const src = el.dataset.src;
@@ -3107,9 +3765,34 @@
     'choose-folder': () => chooseFolder(),
     reveal: () => Backend.reveal && Backend.reveal().catch(e => toast(String(e))),
     'retry-save': () => { dirty = true; flush(); },
-    view: el => setView(el.dataset.view),
-    'open-project': el => { if (el.dataset.pid !== ui.project) { ui.sheetTab = 'project'; ui.openPages.clear(); } setView('projects', { project: el.dataset.pid }); },
-    'projects-back': () => { ui.dateEdit = null; setView('projects', { project: null }); },
+    view: el => go(() => setView(el.dataset.view)),
+    'open-project': el => openProject(el.dataset.pid),
+    'open-line-project': el => openProject(el.dataset.pid),
+    'projects-back': () => { ui.dateEdit = null; if (!back()) setView('projects', { project: null }); },
+    'board-group': el => {
+      D.settings.boardGroup = el.dataset.group === 'stage' ? 'stage' : 'deadline';
+      changed({ view: true });
+      renderProjects();
+    },
+    'stage-add': () => addStage(),
+    'stage-menu': el => openStageMenu(el),
+    'stage-rename': () => {
+      const sid = $('#stageMenu').dataset.sid;
+      closeStageMenu();
+      if (!stageById(sid) || readOnly) return;
+      ui.renameStage = sid;
+      renderProjectList();
+      const input = $(`[data-stage-name="${CSS.escape(sid)}"]`);
+      if (input) { input.focus(); input.select(); }
+    },
+    'stage-delete': () => { const sid = $('#stageMenu').dataset.sid; closeStageMenu(); deleteStage(sid); },
+    'stage-apply': () => applyDeleteStage(),
+    'open-url': el => Backend.open(el.dataset.url).catch(e => toast(String(e))),
+    'timesheet-open': () => { toggleMenu(false); openTimesheet(planMode()); },
+    'ts-mode': el => { ts.mode = el.dataset.mode === 'week' ? 'week' : 'day'; renderTimesheet(); },
+    'ts-copy': el => tsCopy(el),
+    'ts-copy-all': () => tsCopyAll(),
+    'ts-csv': () => tsCsv(),
     'project-new': () => {
       if (readOnly) return;
       const p = newProject();
@@ -3228,7 +3911,35 @@
       if (ans === 'a') { deleteProjects([p.id]); changed(); setView('projects', { project: null }); toast('Project deleted'); }
       else if (ans === 'b') { p.archived = true; C.renumberProjects(D.projects); changed(); renderProjects(); }
     },
-    'project-mail': () => { ui.mail.project = ui.project; ui.mail.tpl = null; setView('mail'); },
+    'project-mail': () => go(() => { ui.mail.project = ui.project; ui.mail.tpl = null; ui.mail.email = null; ui.mail.editing = false; setView('mail'); }),
+    'email-open': el => go(() => openEmail(ui.project, el.dataset.eid)),
+    'email-blank': () => {
+      if (readOnly) return;
+      if (ui.view === 'projects') ui.mail.project = ui.project;
+      go(() => newBlankEmail());
+    },
+    'mail-for-clear': () => { ui.mail.project = ''; ui.mail.email = null; renderMail(); },
+    'mail-sent': () => markSent(),
+    'email-unsend': () => {
+      const em = curEmail();
+      if (!em || !em.sent || readOnly) return;
+      delete em.sent;
+      em.at = Date.now();
+      changed();
+      renderMail();
+      toast('Back in To send');
+    },
+    'email-duplicate': () => {
+      const em = curEmail(), p = proj(ui.mail.project);
+      if (!em || !p || readOnly) return;
+      const x = em.sent;
+      const text = x ? { [em.lang]: { subject: x.subject, body: x.raw } } : JSON.parse(JSON.stringify(em.text));
+      const d = normalizeEmail({ id: uid(), tpl: em.tpl, name: em.name, lang: em.lang, to: x ? x.to : em.to, toTouched: x ? !!x.to : em.toTouched, fields: { ...em.fields }, text, created: Date.now() });
+      p.emails.unshift(d);
+      changed();
+      go(() => { ui.mail.email = d.id; ui.mail.tpl = tplById(d.tpl) ? d.tpl : null; ui.mail.lang = d.lang; ui.mail.editing = false; renderMail(); window.scrollTo(0, 0); });
+      toast('A copy, to send. Change what you need.');
+    },
     'open-link': el => {
       const p = proj(ui.project);
       const url = p && C.linkOf(p.fields[el.dataset.key]);
@@ -3243,8 +3954,14 @@
       projTodosOL.refresh();
       toast(added ? 'Added to today’s plan' : 'Already in today’s plan');
     },
-    'tpl-open': el => openTemplate(el.dataset.tid),
-    'mail-back': () => { tidyDrafts(); flush(); ui.mail.tpl = null; ui.mail.editing = false; renderMail(); },
+    'tpl-open': el => go(() => openTemplate(el.dataset.tid)),
+    'mail-back': () => {
+      tidyDrafts();
+      flush();
+      if (back()) return;
+      ui.mail.tpl = null; ui.mail.email = null; ui.mail.editing = false;
+      renderMail();
+    },
     'tpl-new': () => openTemplatePicker(),
     'cal-add': () => openCalAdd(),
     'cal-save': () => saveCalAdd(),
@@ -3271,16 +3988,6 @@
     },
     'meeting-remove': el => { const m = meetingOf(el); if (m) removeMeeting(m.id); },
     'project-color': el => { if (!$('#colorPop').hidden && colorPop.from === el) closeColorPop(true); else openColorPop(el); },
-    'timesheet-csv-day': async () => {
-      toggleMenu(false);
-      const day = planMode() === 'week' ? today() : ui.date;
-      const entries = C.timesheetEntries(D.days, [day], projName);
-      if (!entries.length) { toast(`Nothing checked as done on ${C.fmtShort(day)}, with a duration`); return; }
-      try {
-        const where = await Backend.saveCsv(`Timesheet ${day}.csv`, C.timesheetCsv(entries));
-        if (where) toast(`Saved to ${where}`);
-      } catch (e) { toast(String((e && e.message) || e)); }
-    },
     'ev-open': el => Backend.open(el.dataset.url).catch(e => toast(String(e))),
     'tp-use': () => useTemplatePick(),
     'cat-new': () => {
@@ -3323,6 +4030,7 @@
       if (!t || readOnly) return;
       const ans = await ask({ title: `Delete ${t.name.trim() || 'this template'}?`, body: 'Every language version of it will be removed.', a: 'Delete', b: '' });
       if (ans !== 'a') return;
+      detachEmails(t);
       D.templates = D.templates.filter(x => x !== t);
       for (const k of Object.keys(D.drafts)) if (k.startsWith(`${t.id}|`)) delete D.drafts[k];
       changed();
@@ -3335,14 +4043,19 @@
       const t = tplById(ui.mail.tpl);
       if (!t) return;
       ui.mail.lang = el.dataset.lang;
+      const em = curEmail();
+      if (em && !em.sent && em.lang !== ui.mail.lang && !readOnly) { em.lang = ui.mail.lang; changed(); }
       renderCompose(t);
     },
     'mail-copy': el => {
       const e = currentEmail();
       const left = e.blanks ? `, with ${e.blanks} ${e.blanks === 1 ? 'blank' : 'blanks'} still empty` : '';
+      const em = curEmail();
+      // For a project's email, copying it is when it's likely to be sent: offer to mark it.
+      const offer = proj(ui.mail.project) && !(em && em.sent) && !readOnly && el.dataset.what !== 'subject' ? [{ label: 'Mark as sent', run: markSent }] : null;
       if (el.dataset.what === 'subject') copy(e.subject, 'Subject copied' + left);
-      else if (C.htmlMail(e.raw).includes('<a ')) copyRich(C.htmlMail(e.raw), e.body, 'Email copied, with its links' + left);
-      else copy(e.body, 'Email copied' + left);
+      else if (C.htmlMail(e.raw).includes('<a ')) copyRich(C.htmlMail(e.raw), e.body, 'Email copied, with its links' + left, offer);
+      else copy(e.body, 'Email copied' + left, offer);
     },
     'mail-edittext': () => {
       const t = tplById(ui.mail.tpl);
@@ -3364,6 +4077,17 @@
       renderCompose(t);
     },
     'mail-clear': async () => {
+      const em = curEmail();
+      if (em && !readOnly) {
+        const p = proj(ui.mail.project);
+        if (await ask({ title: 'Delete this email?', body: `It’s removed from the emails of ${projectTitle(p)}.`, a: 'Delete', b: '' }) !== 'a') return;
+        p.emails = p.emails.filter(x => x !== em);
+        ui.mail.email = null;
+        changed();
+        if (!back()) { ui.mail.tpl = null; renderMail(); }
+        toast('Email deleted', [{ label: 'Undo', run: () => undoStep(false) }]);
+        return;
+      }
       const t = tplById(ui.mail.tpl);
       if (!t || readOnly) return;
       if (await ask({ title: 'Clear this email?', body: 'What you filled in, the address and any changes to the text go back to the template.', a: 'Clear', b: '' }) !== 'a') return;
@@ -3378,7 +4102,10 @@
       const e = currentEmail();
       const url = C.mailto(mailTo().trim(), e.subject, e.body);
       Backend.open(url).catch(err => toast(String(err)));
-      if (url.length > 2000) toast('Long email: if your mail app cuts it short, use Copy email instead.');
+      const em = curEmail();
+      const offer = proj(ui.mail.project) && !(em && em.sent) && !readOnly ? [{ label: 'Mark as sent', run: markSent }] : null;
+      if (url.length > 2000) toast('Long email: if your mail app cuts it short, use Copy email instead.', offer);
+      else if (offer) toast('Opened in your mail app', offer);
     },
     'md-open': () => openMdImport(),
     'md-choose': () => $('#mdFiles').click(),
@@ -3488,6 +4215,7 @@
   };
   document.addEventListener('click', e => {
     const a = e.target.closest('[data-act]');
+    if (!e.target.closest('#stageMenu, [data-act="stage-menu"]')) closeStageMenu();
     if (a && actions[a.dataset.act]) { actions[a.dataset.act](a); return; }
     if (!e.target.closest('#menu, [data-act="menu"]')) toggleMenu(false);
   });
@@ -3520,14 +4248,14 @@
   }
 
   // Copies the email as rich text, so links stay clickable when pasted into Mail, Gmail or Outlook.
-  async function copyRich(html, text, done) {
+  async function copyRich(html, text, done, buttons) {
     try {
       if (window.ClipboardItem && navigator.clipboard && navigator.clipboard.write) {
         await navigator.clipboard.write([new ClipboardItem({
           'text/html': new Blob([html], { type: 'text/html' }),
           'text/plain': new Blob([text], { type: 'text/plain' })
         })]);
-        toast(done);
+        toast(done, buttons);
         return;
       }
     } catch {}
@@ -3545,10 +4273,10 @@
     try { ok = document.execCommand('copy'); } catch {}
     sel.removeAllRanges();
     box.remove();
-    if (ok) toast(done); else copy(text, done);
+    if (ok) toast(done, buttons); else copy(text, done, buttons);
   }
 
-  async function copy(text, done) {
+  async function copy(text, done, buttons) {
     try { await navigator.clipboard.writeText(text); }
     catch {
       const ta = document.createElement('textarea');
@@ -3559,7 +4287,7 @@
       ta.remove();
       if (!ok) { toast('Couldn’t reach the clipboard'); return; }
     }
-    toast(done);
+    toast(done, buttons);
   }
 
   let toastTimer = 0;
@@ -3697,16 +4425,25 @@
     }
     if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && ['1', '2', '3'].includes(e.key) && !document.querySelector('dialog[open]')) {
       e.preventDefault();
-      setView(VIEWS[Number(e.key) - 1]);
+      go(() => setView(VIEWS[Number(e.key) - 1]));
       return;
     }
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key === '[' && !document.querySelector('dialog[open]')) {
+      e.preventDefault();
+      flush();
+      if (ui.view === 'projects' && ui.project) actions['projects-back']();
+      else if (ui.view === 'mail' && (ui.mail.tpl || ui.mail.email)) actions['mail-back']();
+      else back();
+      return;
+    }
+    if (e.key === 'Escape' && !$('#stageMenu').hidden) { closeStageMenu(); return; }
     if (e.key === 'Escape' && !$('#menu').hidden) { toggleMenu(false); $('[data-act="menu"]').focus(); return; }
     const el = document.activeElement;
     const typing = el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT');
     if (typing || document.querySelector('dialog[open]')) return;
     if (e.key === 'Escape') {
       if (ui.view === 'projects' && ui.project) actions['projects-back']();
-      else if (ui.view === 'mail' && ui.mail.tpl) actions['mail-back']();
+      else if (ui.view === 'mail' && (ui.mail.tpl || ui.mail.email)) actions['mail-back']();
       return;
     }
     if (e.metaKey || e.ctrlKey || e.altKey || ui.view !== 'plan') return;

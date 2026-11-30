@@ -25,6 +25,8 @@ const server = createServer(async (req, res) => {
 await new Promise(r => server.listen(0, '127.0.0.1', r));
 const url = `http://127.0.0.1:${server.address().port}/index.html`;
 
+// The sample is a 0.7 data file (schema 6), so the checks also cover moving it to 0.8: a Lime project becomes Plum,
+// stages are added, and a draft kept per template and project moves to the project's emails.
 // A day in the current week, as YYYY-MM-DD in local time.
 const ymd = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const now = new Date();
@@ -44,10 +46,13 @@ const sample = {
   },
   meetings: { [day(0)]: [{ id: 'm1', start: '13:00', end: '14:00', title: 'Call' }] },
   projects: [
-    { id: 'a', num: 1, name: 'Partena', fields: { deadline: inDays(60) }, todos: [] },
+    { id: 'a', num: 1, name: 'Partena', color: 'lime', fields: { deadline: inDays(60), competitors: 'Rival https://rival.example\nAnother one' }, todos: [],
+      schedule: [{ id: 'ph1', text: 'Design', date: '', done: false }, { id: 'ph2', text: 'Content', date: '', done: false }, { id: 'ph3', text: 'Go live', date: '', done: false }] },
     { id: 'b', num: 2, name: 'Reboot4You', fields: {}, todos: [] }
   ],
-  templates: [], templateCats: [], calendars: [], drafts: {}
+  templates: [{ id: 't1', name: 'Follow-up', cat: '', en: { subject: '{{project}}: follow-up', body: 'Hi {{first_name}},\n\n{{points}}\n\nBest' } }],
+  templateCats: [], calendars: [],
+  drafts: { 't1|a': { at: Date.now(), to: 'luis@partena.be', toTouched: true, fields: { points: 'All on track.' }, text: {} } }
 };
 
 // The desktop side, simulated: the data file, saving, and what's copied.
@@ -125,11 +130,45 @@ await check('icons and sticky headers', async () => {
   eq(await page.$eval('.tabs', e => getComputedStyle(e).position), 'sticky', 'the tabs');
   eq(await page.$eval('#view-plan .top', e => getComputedStyle(e).position), 'sticky', 'the date row');
 });
-await check('the timesheet for the day', async () => {
+await check('the day bar says what each part is', async () => {
+  const labels = await page.$$eval('#ribbonLabels .rlabel:not(.nofit)', els => els.map(e => e.textContent));
+  // 30 minutes of an 8-hour day is too narrow for “Done 30m”, so it shows just the time.
+  eq(JSON.stringify(labels), JSON.stringify(['30m', 'To do 3h30', 'Meetings 1h', 'Free 3h']), 'labels');
+  const seg = await page.locator('#ribbon .seg.plan.gc >> nth=0').boundingBox();
+  await page.mouse.move(seg.x + seg.width / 2, seg.y + seg.height / 2);
+  ok(await page.isVisible('#ribbonTip'), 'the label under the pointer');
+  eq(await page.innerText('#ribbonTip'), 'Partena · 2h', 'what it says');
+  await page.mouse.move(1, 1);
+  const done = await page.$eval('#ribbon .seg.done', e => getComputedStyle(e).backgroundImage);
+  ok(done.includes('gradient'), 'done is striped');
+});
+await check('the timesheet window, copied line by line', async () => {
   await page.click('[data-act="menu"]');
-  await page.click('[data-act="timesheet-day"]');
-  const t = await page.evaluate('window.__fake.copied');
-  ok(t.includes('Partena: 0:15') && t.includes('Reboot4You: 0:15'), t);
+  await page.click('[data-act="timesheet-open"]');
+  ok(await page.isVisible('#tsDlg'), 'open');
+  const heads = await page.$$eval('#tsBody .ts-line.head .ts-text', els => els.map(e => e.textContent));
+  eq(JSON.stringify(heads), JSON.stringify(['Partena', 'Reboot4You']), 'projects');
+  await page.hover('#tsBody .ts-line:not(.head) >> nth=0');
+  await page.click('#tsBody .ts-line:not(.head) >> nth=0 >> .ts-desc');
+  eq(await page.evaluate('window.__fake.copied'), 'FU', 'the description');
+  await page.click('#tsBody .ts-line:not(.head) >> nth=0 >> button.ts-time');
+  eq(await page.evaluate('window.__fake.copied'), '0:15', 'the time');
+  ok(await page.$eval('#tsBody .ts-line:not(.head) >> nth=0', e => e.classList.contains('copied')), 'marked as copied');
+  await page.click('[data-act="ts-copy-all"]');
+  ok((await page.evaluate('window.__fake.copied')).includes('Partena: 0:15'), 'copy all');
+  await page.click('[data-act="ts-mode"][data-mode="week"]');
+  ok(await page.isVisible('#tsBody .ts-day'), 'the week shows the day of each line');
+  await page.click('#tsDlg footer .btn');
+});
+await check('the plan opens a project, and ‹ comes back to the same day', async () => {
+  const date = await page.innerText('#date');
+  await page.click('#tasks .pchip >> nth=0');
+  ok(await page.isVisible('#projSheet'), 'the sheet');
+  eq(await page.inputValue('#pName'), 'Partena', 'the project');
+  eq(await page.innerText('#projBackLabel'), 'Plan', 'the way back');
+  await page.click('[data-act="projects-back"] >> nth=0');
+  ok(await page.isVisible('#view-plan'), 'back in the plan');
+  eq(await page.innerText('#date'), date, 'the same day');
 });
 await check('the week view, and moving a task to another day', async () => {
   await page.keyboard.press('w');
@@ -148,17 +187,85 @@ await check('undo and redo', async () => {
 await check('the project board, and dragging a card to set its deadline', async () => {
   await page.click('#tab-projects');
   await page.click('[data-act="project-view"][data-view="board"]');
+  await page.click('[data-act="board-group"][data-group="deadline"]');
   ok(await page.isVisible('.col[data-col="none"] [data-card="b"]'), 'Reboot4You has no deadline');
-  const stripe = await page.$eval('[data-card="b"]', e => getComputedStyle(e).borderLeftColor);
-  ok(stripe !== 'rgba(0, 0, 0, 0)', 'the card shows its project’s colour');
+  const dot = await page.$eval('[data-card="b"] .cdot', e => getComputedStyle(e).backgroundColor);
+  ok(dot !== 'rgba(0, 0, 0, 0)', 'the card’s dot shows its project’s colour');
+  const plain = await page.$eval('[data-card="b"]', e => getComputedStyle(e).backgroundColor);
+  await page.hover('[data-card="b"]');
+  ok(await page.$eval('[data-card="b"]', e => getComputedStyle(e).backgroundColor) !== plain, 'tinted under the pointer');
   await drag('[data-card="b"]', '.col[data-col="next"]');
   ok(await page.isVisible('.col[data-col="next"] [data-card="b"]'), 'in next week');
   await page.waitForTimeout(400);
   const p = (await saved()).projects.find(x => x.id === 'b');
   ok(/^\d{4}-\d\d-\d\d$/.test(p.fields.deadline || ''), 'the deadline is saved');
 });
+await check('the data moves to 0.8: schema 7, Plum for Lime, stages', async () => {
+  const d = await saved();
+  eq(d.schema, 7, 'schema');
+  eq(d.projects.find(x => x.id === 'a').color, 'plum', 'Lime became Plum');
+  eq(JSON.stringify(d.settings.stages.map(x => x.name)), JSON.stringify(['To start', 'In progress', 'Waiting on client', 'Review']), 'stages');
+  ok(d.projects.every(x => x.stage === d.settings.stages[0].id), 'every project in the first stage');
+});
+await check('the board by stage: drag a card, add and delete a stage', async () => {
+  await page.click('[data-act="board-group"][data-group="stage"]');
+  eq(await page.locator('.col.stage').count(), 4, 'four columns');
+  await drag('[data-card="b"]', '.col.stage >> nth=1');
+  ok(await page.isVisible('.col.stage >> nth=1 >> [data-card="b"]'), 'in In progress');
+  await page.waitForTimeout(400);
+  let d = await saved();
+  eq(d.projects.find(x => x.id === 'b').stage, d.settings.stages[1].id, 'saved');
+  await page.click('[data-act="stage-add"]');
+  await page.keyboard.type('Live');
+  await page.keyboard.press('Enter');
+  eq(await page.innerText('.col.stage >> nth=4 >> h2'), 'Live', 'a new stage');
+  await page.click('.col.stage >> nth=1 >> [data-act="stage-menu"]');
+  await page.click('[data-act="stage-delete"]');
+  ok(await page.isVisible('#stageDlg'), 'asks where its projects go');
+  await page.selectOption('#sdTo', { label: 'Review' });
+  await page.click('[data-act="stage-apply"]');
+  await page.waitForTimeout(400);
+  d = await saved();
+  eq(JSON.stringify(d.settings.stages.map(x => x.name)), JSON.stringify(['To start', 'Waiting on client', 'Review', 'Live']), 'stages left');
+  eq(d.projects.find(x => x.id === 'b').stage, d.settings.stages[2].id, 'its project moved to Review');
+  ok((await page.innerText('[data-act="project-view"][data-view="list"]')).length > 0, 'list button');
+  await page.click('[data-act="project-view"][data-view="list"]');
+  ok((await page.innerText('.prow[data-pid="b"] .stage-tag')) === 'Review', 'the list shows the stage');
+});
+await check('phases move with Option and the arrows, and fields for 0.8', async () => {
+  await page.click('.prow[data-pid="a"]');
+  await page.click('.phase >> nth=0 >> input.txt');
+  await page.keyboard.press('Alt+ArrowDown');
+  const names = await page.$$eval('.phase input.txt', els => els.map(e => e.value));
+  eq(JSON.stringify(names), JSON.stringify(['Content', 'Design', 'Go live']), 'order');
+  eq(await page.innerText('.phase >> nth=1 >> .pstep'), '2', 'numbers follow');
+  ok(await page.isVisible('#pf-seo_consultant') && await page.isVisible('#pf-drive_folder'), 'new fields');
+  eq(await page.innerText('#pLinks-competitors'), 'rival.example', 'the competitor’s website opens with a click');
+  ok(await page.isVisible('#pf-stage'), 'the stage on the sheet');
+});
+await check('the project’s emails: the old draft, mark as sent, back', async () => {
+  await page.click('#st-emails');
+  eq(await page.innerText('#st-emails'), 'Emails (1)', 'one to send, from the old draft');
+  ok((await page.innerText('#sheetEmails')).includes('Partena: follow-up'), 'its subject');
+  await page.click('#sheetEmails .email-row');
+  ok(await page.isVisible('#mailCompose'), 'opens');
+  eq(await page.inputValue('[data-mail="to"]'), 'luis@partena.be', 'keeps what was filled in');
+  eq(await page.innerText('#mailBackLabel'), 'Partena', 'the way back');
+  await page.click('[data-act="mail-copy"][data-what="body"]');
+  ok((await page.innerText('#toast')).includes('Mark as sent'), 'offered after copying');
+  await page.click('#toast [data-toast="0"]');
+  ok(await page.isVisible('.sent-meta'), 'shown as sent');
+  await page.click('[data-act="mail-back"] >> nth=0');
+  ok(await page.isVisible('#sheetEmails'), 'back on the Emails tab');
+  eq(await page.innerText('#st-emails'), 'Emails', 'nothing left to send');
+  const e = (await saved()).projects.find(x => x.id === 'a').emails[0];
+  ok(e.sent && e.sent.subject === 'Partena: follow-up' && e.sent.body.includes('All on track.'), 'kept as it went');
+  eq(JSON.stringify((await saved()).drafts), '{}', 'the old draft is gone from the drafts');
+});
 await check('a new template from the suggestions', async () => {
   await page.click('#tab-mail');
+  if (await page.isVisible('#mailCompose')) await page.click('[data-act="mail-back"] >> nth=0');
+  if (!(await page.isVisible('#mailList'))) await page.click('#tab-mail');
   await page.click('.view-head [data-act="tpl-new"]');
   await page.click('[data-tp="Kick-off"]');
   await page.click('#tpUse');

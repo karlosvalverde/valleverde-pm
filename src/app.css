@@ -20,12 +20,14 @@
   --g-pink: #c2457f; --g-pink-wash: #f7dfea;
   --g-orange: #c9671c; --g-orange-wash: #f8e4d3;
   --g-amber: #a88200; --g-amber-wash: #f3ebcc;
-  --g-olive: #6c7d1f; --g-olive-wash: #e8edd2;
+  --g-navy: #24497e; --g-navy-wash: #dbe3ef;
   --g-slate: #5c6b7a; --g-slate-wash: #e3e7eb;
   --g-rose: #c23b4e; --g-rose-wash: #f8dde1;
   --g-cyan: #13809b; --g-cyan-wash: #d4edf3;
   --g-brown: #8a5a36; --g-brown-wash: #efe3d8;
-  --g-lime: #4f8a1c; --g-lime-wash: #e2efd3;
+  --g-plum: #84336f; --g-plum-wash: #f1dcea;
+  --done-a: #b3b9b3; --done-b: #d3d8d2;
+  --plain: #8f9690;
 
   --ui: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   --num: ui-rounded, "SF Pro Rounded", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
@@ -54,12 +56,14 @@
     --g-pink: #ec8cba; --g-pink-wash: #43233a;
     --g-orange: #f0a067; --g-orange-wash: #45301f;
     --g-amber: #e3c25a; --g-amber-wash: #3f3519;
-    --g-olive: #b5c76a; --g-olive-wash: #31371b;
+    --g-navy: #7c9fd8; --g-navy-wash: #1f2a3d;
     --g-slate: #a7b4c2; --g-slate-wash: #2b3138;
     --g-rose: #f08a98; --g-rose-wash: #45232a;
     --g-cyan: #5cc8e3; --g-cyan-wash: #173a43;
     --g-brown: #d1a27c; --g-brown-wash: #3d2f24;
-    --g-lime: #9ed36a; --g-lime-wash: #2b3a1c;
+    --g-plum: #d98cc5; --g-plum-wash: #3f2338;
+    --done-a: #4e554f; --done-b: #3b413c;
+    --plain: #858d86;
   }
 }
 
@@ -150,7 +154,7 @@ button:disabled { opacity: .45; }
   background: repeating-linear-gradient(135deg, var(--faint) 0 2px, transparent 2px 5px);
   border-radius: 6px 0 0 6px;
 }
-.ribbon .plan { background: var(--moss); }
+.ribbon .plan { background: var(--plain); }
 .ribbon .over { background: var(--brick); border-radius: 0 6px 6px 0; }
 .ribbon .tick { top: 3px; bottom: 3px; min-width: 1px; background: var(--bg); opacity: .7; }
 .ribbon .endmark { top: -4px; bottom: -4px; width: 2px; margin-left: -1px; background: var(--ink); border-radius: 1px; }
@@ -668,7 +672,7 @@ button.goal:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px
 .gc-pink { --gc: var(--g-pink); --gcw: var(--g-pink-wash); }
 .gc-orange { --gc: var(--g-orange); --gcw: var(--g-orange-wash); }
 .gc-amber { --gc: var(--g-amber); --gcw: var(--g-amber-wash); }
-.gc-olive { --gc: var(--g-olive); --gcw: var(--g-olive-wash); }
+.gc-navy { --gc: var(--g-navy); --gcw: var(--g-navy-wash); }
 .gc-slate { --gc: var(--g-slate); --gcw: var(--g-slate-wash); }
 .goal.gc { color: var(--gc); background: var(--gcw); }
 .ribbon .seg.plan.gc { background: var(--gc); }
@@ -677,7 +681,7 @@ button.goal:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px
 .cal-mine { background: #b08a2e; }
 
 /* ---------- the day shared out: done, to do, meetings, free ---------- */
-.ribbon .seg.done { background: var(--moss); opacity: .45; }
+.ribbon .seg.done { background: repeating-linear-gradient(-45deg, var(--done-a) 0 3px, var(--done-b) 3px 6px); }
 .ribbon .seg.meetings { background: var(--sky); }
 .ribbon .seg + .seg { box-shadow: inset 2px 0 0 var(--bg); }
 
@@ -750,9 +754,17 @@ body.wide .app { max-width: 1240px; }
 .gc-rose { --gc: var(--g-rose); --gcw: var(--g-rose-wash); }
 .gc-cyan { --gc: var(--g-cyan); --gcw: var(--g-cyan-wash); }
 .gc-brown { --gc: var(--g-brown); --gcw: var(--g-brown-wash); }
-.gc-lime { --gc: var(--g-lime); --gcw: var(--g-lime-wash); }
+.gc-plum { --gc: var(--g-plum); --gcw: var(--g-plum-wash); }
 .prow.gc { box-shadow: inset 3px 0 0 var(--gc); }
-.card.gc { border-left: 4px solid var(--gc); }
+/* 0.8: on the board, a dot in the project's colour; the card takes a light wash of it when you point at it,
+   and a stronger one when it's pressed, focused, dragged, or the project you last opened. */
+.cdot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--gc, var(--faint)); margin-right: 7px; vertical-align: 1px; }
+.card.gc:hover { background: color-mix(in srgb, var(--gc) 9%, var(--raise)); border-color: color-mix(in srgb, var(--gc) 30%, transparent); }
+.card.gc:active, .card.gc:focus-visible, .card.gc.dragging, .card.gc.current {
+  background: color-mix(in srgb, var(--gc) 17%, var(--raise)); border-color: color-mix(in srgb, var(--gc) 60%, transparent);
+}
+.card.gc:focus-visible { outline: 2px solid var(--gc); outline-offset: 1px; }
+.card.dragging { opacity: .6; }
 .pchip.gc { color: var(--gc); background: var(--gcw); border-color: transparent; }
 .pdot {
   flex: 0 0 auto; align-self: center; width: 16px; height: 16px; margin-right: 10px; padding: 0; border-radius: 50%;
@@ -781,3 +793,127 @@ body.scrolled .sticky-view { box-shadow: 0 1px 0 var(--rule), -48px 0 0 var(--bg
    unless the text is a root itself. A transform makes it one (as would absolute positioning or clipped overflow;
    relative positioning doesn't), so the highlight stays inside the text's box. It moves and clips nothing. */
 .rtxt, .path, .hint, .notice, .banner p, #cf-body, .pbody, .ro, details.how p { transform: translateX(0); }
+
+/* ---------- 0.8 ---------- */
+/* The day bar, readable: what each part is, over it, and at once under the pointer. */
+.rlabels { position: relative; height: 16px; margin: 12px 0 -12px; }
+.rlabel {
+  position: absolute; top: 0; overflow: hidden; white-space: nowrap; padding: 0 2px 0 1px;
+  font: 600 11px/16px var(--num); color: var(--muted); border-left: 1px solid var(--faint);
+}
+.rlabel.todo { color: var(--ink); }
+.rlabel.free { color: var(--moss); }
+.rlabel.over { color: var(--brick); border-left-color: var(--brick); }
+.rlabel.nofit { visibility: hidden; }
+.ribbon .seg.freepart { background: transparent; }
+.ribbon-tip {
+  position: fixed; z-index: 60; pointer-events: none; padding: 3px 8px; border-radius: 6px;
+  background: var(--ink); color: var(--bg); font: 600 12px/1.3 var(--ui); white-space: nowrap; box-shadow: 0 2px 6px rgb(0 0 0 / .18);
+}
+
+/* Plan: the chip opens the project; the link button beside it changes the link. */
+.relink { width: 22px; height: 22px; padding: 0; opacity: 0; color: var(--muted); }
+.relink .i { width: 13px; height: 13px; }
+.row:hover .relink, .row:focus-within .relink, .relink:focus-visible { opacity: .8; }
+.wchip.linked { cursor: pointer; }
+.wchip.linked:hover { background: var(--gcw, var(--rule)); }
+
+/* Back: the label says where ‹ goes. */
+button.crumb { border: 0; background: transparent; padding: 0; cursor: pointer; max-width: 40ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+button.crumb:hover { color: var(--ink); }
+
+/* Board by stage. */
+.group-by { align-items: center; }
+.group-by .seg-label { font-size: 12px; color: var(--muted); padding: 0 6px 0 8px; }
+.col.stage header { align-items: center; flex-wrap: nowrap; }
+.col.stage header h2 { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.col.stage header .grip { margin: 0 2px 0 -4px; padding: 4px 0; align-self: center; height: 18px; }
+.col.stage:hover header .grip, .col.stage header .grip:focus-visible { opacity: .7; }
+.col.stage .col-menu { margin-left: auto; width: 24px; height: 24px; padding: 0; opacity: .55; }
+.col.stage:hover .col-menu, .col.stage .col-menu:focus-visible, .col.stage .col-menu[aria-expanded="true"] { opacity: 1; }
+.col.stage .col-menu .i { width: 15px; height: 15px; }
+.col.stage.dragging { opacity: .5; }
+.col.stage.drop-before { box-shadow: -3px 0 0 var(--moss); }
+.col.stage.drop-after { box-shadow: 3px 0 0 var(--moss); }
+.stage-name { flex: 1; min-width: 0; font: 600 13px var(--ui); border: 0; border-bottom: 1px solid var(--moss); background: transparent; color: var(--ink); padding: 1px 0; outline: none; }
+.col.add-stage {
+  display: flex; align-items: center; justify-content: center; gap: 6px; border: 1px dashed var(--faint); background: transparent;
+  color: var(--muted); font-size: 13px; font-weight: 600; min-height: 120px; cursor: pointer;
+}
+.col.add-stage:hover { color: var(--ink); border-color: var(--moss); }
+.stage-menu { position: fixed; right: auto; z-index: 50; min-width: 140px; }
+.stage-menu .danger:hover { color: var(--brick); }
+.stage-tag {
+  display: inline-block; margin-left: 8px; padding: 0 7px; border-radius: 9px; background: var(--rule);
+  font-size: 11.5px; font-weight: 600; color: var(--muted); vertical-align: 1px;
+}
+
+/* Phases move by their dots. */
+.phase { position: relative; margin-left: calc(-1 * var(--gutter)); gap: 0; }
+.phase > .grip, .phase > .grip-space { flex: 0 0 12px; margin: 0 10px 0 0; }
+.phase > .grip { opacity: 0; padding: 9px 0; }
+.phase:hover > .grip, .phase > .grip:focus-visible, .sorting .phase.dragging > .grip { opacity: .7; }
+.phase > * + * { margin-left: 10px; }
+.phase > .grip + .pstep, .phase > .grip-space + .pstep { margin-left: 0; }
+.phase.dragging { opacity: .4; }
+.phase.drop-before { box-shadow: 0 -2px 0 var(--moss); }
+.phase.drop-after { box-shadow: 0 2px 0 var(--moss); }
+
+/* Competitors: their websites, a click away. */
+.pv.stacked { flex-direction: column; align-items: stretch; gap: 0; }
+.pv.stacked textarea { flex: none; }
+.plinks { display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 0 0 6px; }
+.plinks:empty { display: none; }
+.chip-link { font-size: 12.5px; padding: 0; color: var(--sky); }
+.chip-link .i { width: 12px; height: 12px; }
+
+/* A project's emails. */
+.sheet-tabs + #sheetEmails, #sheetEmails { margin-top: 8px; }
+.email-new { margin: 10px 0 4px; }
+.email-row .pname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.email-row.sent .pname { color: var(--muted); }
+.mail-for {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 0 12px; padding: 8px 12px;
+  border-radius: 9px; background: var(--moss-wash); font-size: 13px;
+}
+.mail-for span { flex: 1 1 260px; }
+.sent-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 0 0 12px; font-size: 13px; color: var(--muted); }
+.sent-meta .i { width: 15px; height: 15px; color: var(--moss); }
+.preview.sent { border-style: solid; }
+
+/* The timesheet window. */
+.ts-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.ts-head h2 { margin: 0; }
+.ts-when { margin: 10px 0 2px; font-weight: 600; }
+.ts-body { max-height: min(56vh, 520px); overflow-y: auto; margin: 6px 0 0; border-top: 1px solid var(--rule); }
+.ts-proj { padding: 6px 0; border-bottom: 1px solid var(--rule); }
+.ts-line { display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 0 4px; border-radius: 6px; }
+.ts-line:not(.head) { padding-left: 18px; }
+.ts-line:hover { background: var(--rule); }
+.ts-line.copied .ts-text { color: var(--muted); }
+.ts-line.copied::after { content: "✓"; color: var(--moss); font-size: 12px; order: 9; }
+.ts-day { flex: 0 0 4.2em; font: 600 12px var(--num); color: var(--muted); }
+.ts-desc {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; text-align: left; border: 0; background: transparent;
+  padding: 4px 0; cursor: copy; color: var(--ink);
+}
+.ts-line.head .ts-desc { font-weight: 650; }
+.ts-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ts-desc .i { flex: 0 0 auto; width: 14px; height: 14px; color: var(--muted); opacity: 0; }
+.ts-line:hover .ts-desc .i, .ts-desc:focus-visible .i { opacity: 1; }
+.ts-desc.copied .i { color: var(--moss); opacity: 1; }
+.ts-time {
+  flex: 0 0 auto; border: 1px solid transparent; background: transparent; border-radius: 6px; padding: 2px 6px;
+  font: 600 13px var(--num); font-variant-numeric: tabular-nums; color: var(--ink); cursor: copy;
+}
+button.ts-time:hover { border-color: var(--faint); background: var(--raise); }
+.ts-time.copied { color: var(--moss); }
+.ts-time.total { cursor: default; color: var(--muted); }
+
+/* The dropdowns among the details (Stage, Email language) look like the fields around them. */
+.pv select {
+  font: inherit; font-size: 15px; color: var(--ink); background: transparent; border: 1px solid var(--rule);
+  border-radius: 7px; padding: 4px 6px; margin: 3px 0;
+}
+.pv select:focus { border-color: var(--moss); outline: none; }
+#sheetEmails p.note { font-size: 13px; color: var(--muted); margin: 6px 0; }
